@@ -1,0 +1,12 @@
+{
+  "name": "codex-mcp",
+  "displayName": "Codex MCP",
+  "description": "Token-efficient OpenAI Codex CLI MCP bridge, streaming step runner, interactive /codex command, and Codex Live side-pane monitor for gpt-6.2-sol (max / xhigh / ultra).",
+  "version": "1.3.2",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/codex",
+    "检查本机 Codex CLI 状态和版本",
+    "使用 Codex 审查当前未提交的 Git 改动"
+  ]
+}
