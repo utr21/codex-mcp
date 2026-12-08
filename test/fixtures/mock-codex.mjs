@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import readline from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import { processIdentity } from '../../scripts/process-identity.mjs';
 
 const args = process.argv.slice(2);
 const out = (row) => console.log(JSON.stringify(row));
@@ -10,9 +12,16 @@ async function trace(row) {
   await fs.appendFile(process.env.TEST_CODEX_TRACE, JSON.stringify(row) + '\n');
 }
 
+async function trackFixtureProcess(pid) {
+  const identity = await processIdentity(pid);
+  if (!identity) throw Error('Could not identify fixture process ' + pid);
+  await trace({ kind: 'fixture_process', identity });
+}
+
 if (args.includes('--version')) console.log('codex-cli 9.9.9');
 else if (args[0] === 'login') console.log('Logged in using ChatGPT (fixture)');
 else if (args.includes('app-server')) {
+  await trackFixtureProcess(process.pid);
   for await (const line of readline.createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     const req = JSON.parse(line);
     if (req.method === 'initialize') out({ id: req.id, result: {} });
@@ -25,6 +34,7 @@ else if (args.includes('app-server')) {
     }
   }
 } else {
+  await trackFixtureProcess(process.pid);
   let prompt = '';
   for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
   const worker = process.env.CODEX_MCP_WORKER_TASK;
@@ -38,6 +48,8 @@ else if (args.includes('app-server')) {
       bridge = spawn(process.execPath, [process.env.TEST_CODEX_SERVER, '--task-worker'], { windowsHide: true });
       bridge.stderr.resume();
       bridge.stdin.on('error', () => {});
+      await once(bridge, 'spawn');
+      await trackFixtureProcess(bridge.pid);
       let seq = 0;
       const requests = new Map();
       const lines = readline.createInterface({ input: bridge.stdout });

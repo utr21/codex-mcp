@@ -11,6 +11,7 @@ const MAX_REWORK = 3;
 const MAX_EVENTS = 480;
 const LAUNCH_WINDOW_MS = 15_000;
 const CLOSED = new Set(['accepted', 'failed', 'cancelled']);
+const ERROR_STATES = new Set(['unknown', 'waiting_retry', 'failed']);
 const TRANSITIONS = {
   queued: ['starting', 'cancelled', 'waiting_retry'],
   starting: ['running', 'quota_paused', 'waiting_retry', 'unknown', 'failed', 'cancelled'],
@@ -80,6 +81,10 @@ export function taskBlockers(task, now = Date.now()) {
 export function taskSummary(task, now = Date.now()) {
   const blockers = taskBlockers(task, now);
   const unowned = task.dispatch?.owner && !task.dispatch.settledAt && !processAlive(task.dispatch.owner.pid);
+  const checkpoint = task.dispatch?.boundary || null;
+  const needsEffectCheck = checkpoint === 'check_effects' &&
+    (task.status === 'waiting_input' || task.status === 'waiting_decision');
+  const activeError = ERROR_STATES.has(task.status) || needsEffectCheck ? task.lastError : null;
   return {
     task_id: task.id, run_id: task.runId, dispatch_id: task.dispatch?.id || null, thread_id: task.threadId || null,
     parent_task_id: task.parentTaskId, cwd: task.cwd, model: task.options.model, sandbox: task.options.sandbox,
@@ -90,7 +95,7 @@ export function taskSummary(task, now = Date.now()) {
     pending_events: task.events.filter((entry) => entry.deliveryStatus === 'pending').length,
     cancellation_requested: !!task.cancelAt,
     receipt_available: !!task.receipt, acceptance_evidence: task.acceptanceEvidence || null,
-    last_error: task.lastError || null, checkpoint: task.dispatch?.boundary || null,
+    last_error: activeError || null, checkpoint,
   };
 }
 
@@ -205,14 +210,14 @@ export async function reconcileTask(id, key) {
   });
 }
 
-export async function reserveDispatch(id, key, operationId, { resume = false, evidence, brief } = {}) {
+export async function reserveDispatch(id, key, operationId, { resume = false, evidence, brief, checkLaunch } = {}) {
   uuid(operationId, 'operation_id');
   const newKey = randomUUID();
   const newId = randomUUID();
   const safeBrief = safeText(brief, 'brief', 8_192, { optional: true, secrets: [key] });
   const checked = safeText(evidence, 'evidence', 4_096, { optional: true, secrets: [key] });
   const fingerprint = digest(JSON.stringify([resume, safeBrief, checked]));
-  const record = await updateTask(id, (task) => {
+  const record = await updateTask(id, async (task) => {
     coordinator(task, key);
     const previousOp = task.operations.find((entry) => entry.id === operationId);
     if (previousOp && previousOp.fingerprint !== fingerprint) throw new TaskError('同一启动请求的参数发生变化。');
@@ -220,6 +225,7 @@ export async function reserveDispatch(id, key, operationId, { resume = false, ev
     if (task.cancelAt || CLOSED.has(task.status)) throw new TaskError('该任务已结束或取消。');
     if (previousOp) {
       if (Date.now() - task.dispatch.reservedAt < LAUNCH_WINDOW_MS) return null;
+      await checkLaunch(task.cwd);
       task.dispatch.keyHash = digest(newKey);
       task.dispatch.reservedAt = Date.now();
       return task;
@@ -246,6 +252,7 @@ export async function reserveDispatch(id, key, operationId, { resume = false, ev
     if (task.status === 'rejected' && (!safeBrief || task.reworks >= MAX_REWORK)) {
       throw new TaskError('返工需要明确的缺陷单，最多三次。');
     }
+    await checkLaunch(task.cwd);
     if (task.status === 'rejected') task.reworks++;
     if (task.status !== 'queued' && task.status !== 'recovering') transition(task, 'recovering', '协调者确认恢复');
     if (task.dispatch && !task.dispatch.settledAt) task.dispatch.settledAt = Date.now();
@@ -270,6 +277,7 @@ export async function claimDispatch(id, dispatchId, key, owner, workerKey) {
     dispatch.workerHash = digest(workerKey);
     dispatch.boundary = 'preflight';
     task.attempt++;
+    task.lastError = '';
     transition(task, 'starting', 'Runner 已取得执行权', 'task_dispatch');
     return task;
   });

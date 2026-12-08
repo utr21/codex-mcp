@@ -140,7 +140,7 @@ export async function updateTask(id, change, { create = false } = {}) {
   for (let retry = 0; retry < 30; retry++) {
     const before = await readLatest(directory);
     if (!before && !create) throw new TaskError('任务不存在。');
-    const next = change(before);
+    const next = await change(before);
     if (!next) return before;
     next.revision = (before?.revision || 0) + 1;
     next.updatedAt = Date.now();

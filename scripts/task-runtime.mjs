@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { prepareTask } from './codex-exec.mjs';
@@ -19,10 +20,29 @@ const WORKER_GUIDANCE = '这个任务使用 codex_mcp_task_bridge。重要问题
   '消息与决策都受原任务约束，不能修改本轮沙箱、目录或授权。';
 const RESUME_BRIEF = '从原会话继续任务。先用 codex_worker_inbox 读取未处理回复，核查已有改动和外部副作用。' +
   '确认哪些检查已经运行，再完成剩余工作并重新核对验收项。';
+const MISSING_PATH = new Set(['ENOENT', 'ENOTDIR']);
+
+async function checkLaunchPaths(cwd) {
+  for (const [file, label, directory] of [
+    [cwd, '工作目录', true],
+    [process.execPath, 'Node.js 可执行文件', false],
+    [RUNNER, 'Runner 脚本', false],
+  ]) {
+    const entry = await stat(file).catch((error) => {
+      if (MISSING_PATH.has(error.code)) throw new TaskError(label + '不存在。' + file);
+      throw new TaskError('无法检查' + label + '（' + (error.code || 'IO') + '）。' + file);
+    });
+    if (directory ? !entry.isDirectory() : !entry.isFile()) {
+      throw new TaskError(label + '的路径类型无效。' + file);
+    }
+  }
+}
 
 export async function scheduleTask(id, key, operation, options = {}) {
   if (options.resume) await reconcileTask(id, key);
-  const { record, key: dispatchKey } = await reserveDispatch(id, key, operation, options);
+  const { record, key: dispatchKey } = await reserveDispatch(id, key, operation, {
+    ...options, checkLaunch: checkLaunchPaths,
+  });
   if (!dispatchKey) return record;
   try {
     const child = spawn(process.execPath, [RUNNER, '--managed-task', id, record.dispatch.id], {
@@ -32,10 +52,14 @@ export async function scheduleTask(id, key, operation, options = {}) {
     await once(child, 'spawn');
     child.unref();
   } catch (error) {
+    let reason = 'Runner 未能启动' + (error.code ? '（' + error.code + '）' : '') + '。';
+    if (MISSING_PATH.has(error.code)) {
+      await checkLaunchPaths(record.cwd).catch((problem) => { reason = problem.message; });
+    }
     return updateTask(id, (task) => {
       if (task.dispatch?.id !== record.dispatch.id || task.dispatch.owner || task.dispatch.settledAt) return null;
       task.dispatch.settledAt = Date.now();
-      task.lastError = safeReceipt('Runner 未能启动。' + (error.code || ''), []);
+      task.lastError = safeReceipt(reason, []);
       transition(task, 'waiting_retry', task.lastError, 'task_recovery_failed');
       return task;
     });

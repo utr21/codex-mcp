@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { observeProcess, processIdentity } from '../scripts/process-identity.mjs';
+import { taskSummary } from '../scripts/task-lifecycle.mjs';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -98,6 +99,7 @@ async function makeCase(t, used = 10) {
   async function rawState(id) {
     const folder = stateDir(id);
     const latest = (await fs.readdir(folder)).filter((n) => /^revision-\d+\.json$/.test(n)).sort().at(-1);
+    if (!latest) return null;
     try { return JSON.parse(await fs.readFile(path.join(folder, latest), 'utf8')); }
     catch (error) {
       if (error instanceof SyntaxError) return null;
@@ -105,25 +107,43 @@ async function makeCase(t, used = 10) {
     }
   }
   async function stopRecorded(record, tree) {
-    if (await observeProcess(record) !== 'alive') return;
-    if (tree && process.platform === 'win32') {
-      await exec(taskkill, ['/PID', String(record.pid), '/T', '/F'], { windowsHide: true }).catch(() => {});
-    } else process.kill(record.pid, 'SIGKILL');
-  }
-  const ids = [];
-  t.after(async () => {
-    for (const id of ids) {
-      const recent = await rawState(id);
-      if (recent?.dispatch && !recent.dispatch.settledAt) {
-        await stopRecorded(recent.dispatch.child, true);
-        await stopRecorded(recent.dispatch.owner, false);
+    const initial = await observeProcess(record);
+    if (initial === 'absent') return;
+    if (initial === 'alive') {
+      if (tree && process.platform === 'win32') {
+        await exec(taskkill, ['/PID', String(record.pid), '/T', '/F'], {
+          windowsHide: true, timeout: 5000,
+        }).catch(() => {});
       }
+      if (await observeProcess(record) === 'alive') {
+        try { process.kill(record.pid, 'SIGKILL'); }
+        catch (error) { if (error.code !== 'ESRCH') throw error; }
+      }
+    }
+    await poll(() => observeProcess(record), (health) => health === 'absent', 6000);
+  }
+  t.after(async () => {
+    try {
+      const names = await fs.readdir(path.join(state, 'tasks')).catch((error) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+      for (const id of names.filter((name) => /^[a-f0-9]{32}$/.test(name))) {
+        const recent = await rawState(id);
+        if (recent?.dispatch && !recent.dispatch.settledAt) {
+          await stopRecorded(recent.dispatch.owner, false);
+          await stopRecorded(recent.dispatch.child, true);
+        }
+      }
+    } finally {
+      // Detached fixture descendants can outlive the launcher and the task snapshot.
+      const fixtures = await traces({ trace }, 'fixture_process');
+      for (const { identity } of fixtures.reverse()) await stopRecorded(identity, false);
     }
   });
   async function create(prompt, extra = {}) {
     const request_key = randomUUID();
     const task = await client.tool('codex_task_create', { cwd, request_key, prompt, sandbox: 'read-only', ...extra });
-    ids.push(task.task_id);
     return { request_key, task_id: task.task_id };
   }
   return { cwd, quota, trace, env, client, create, stateDir, rawState, stopRecorded };
@@ -201,6 +221,45 @@ test('阻塞问题在 MCP 重启后能回复，重复或越权消息不串入任
   const seen = (await traces(c, 'read_inbox')).flatMap((entry) => entry.messages);
   assert.equal(seen.find((m) => m.id === sent.id).payload.body, answer.body);
   evidence('双向问题与原会话续跑', complete, { question_id: question.id, message_id: sent.id });
+});
+
+test('工作目录消失时拒绝新派发，同一请求可在恢复目录后重试', async (t) => {
+  const c = await makeCase(t);
+  const task = await c.create('QUESTION');
+  const startId = randomUUID();
+  async function missingDirectory(operation, operationId) {
+    const before = await c.rawState(task.task_id);
+    await fs.rmdir(c.cwd);
+    const result = await c.client.raw('codex_task_control', { ...task, operation, operation_id: operationId });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /工作目录不存在/);
+    assert(result.content[0].text.includes(before.cwd));
+    const after = await c.rawState(task.task_id);
+    assert.equal(after.revision, before.revision);
+    assert.deepEqual(after.operations, before.operations);
+    assert.equal(after.dispatch?.id, before.dispatch?.id);
+    assert.equal(after.attempt, before.attempt);
+  }
+
+  await missingDirectory('start', startId);
+  await fs.mkdir(c.cwd);
+  await control(c.client, task, 'start', { operation_id: startId });
+  const waiting = await status(c.client, task, 'waiting_input');
+  await awaitStopped(c, task);
+  const [question] = await c.client.tool('codex_task_inbox', task);
+  await c.client.tool('codex_task_send', { ...task, message_id: randomUUID(), type: 'answer',
+    correlation_id: question.id, body: '采用 CSV。' });
+  const resumeId = randomUUID();
+  await missingDirectory('resume', resumeId);
+  const replay = await control(c.client, task, 'start', { operation_id: startId });
+  assert.equal(replay.dispatch_id, waiting.dispatch_id);
+  assert.equal((await traces(c, 'turn')).length, 1);
+  await fs.mkdir(c.cwd);
+  await control(c.client, task, 'resume', { operation_id: resumeId });
+  const done = await status(c.client, task, 'awaiting_review');
+  assert.equal(done.thread_id, waiting.thread_id);
+  assert.equal((await traces(c, 'turn')).length, 2);
+  evidence('工作目录缺失预检与原会话续跑', done);
 });
 
 test('技术决策等待安全边界，解决后遇到额度耗尽仍等待，刷新后恢复原会话', async (t) => {
@@ -353,7 +412,8 @@ test('Runner 异常终止后先核对存活进程和副作用，再独占恢复'
     assert.equal((await c.client.raw('codex_task_control', { ...task, operation: 'resume', operation_id: randomUUID() })).isError, true);
     await c.stopRecorded(running.dispatch.child, true);
   }
-  await status(c.client, task, 'waiting_retry');
+  const waiting = await status(c.client, task, 'waiting_retry');
+  assert.match(waiting.last_error, /外部副作用/);
   assert.equal((await c.client.raw('codex_task_control', { ...task, operation: 'resume', operation_id: randomUUID() })).isError, true);
   const operation_id = randomUUID();
   const recovery = { operation_id, evidence: '核对模拟进程已退出，夹具工作目录没有新文件。' };
@@ -361,6 +421,16 @@ test('Runner 异常终止后先核对存活进程和副作用，再独占恢复'
   const done = await status(c.client, task, 'awaiting_review');
   assert.equal(done.thread_id, running.threadId);
   assert.equal((await traces(c, 'turn')).length, 2);
+  assert.equal(done.last_error, null);
+  const events = await c.client.tool('codex_task_inbox', { ...task, channel: 'events', include_handled: true });
+  assert(events.some((entry) => entry.type === 'task_recovery_failed' && entry.payload.reason === waiting.last_error));
+  const accepted = await control(c.client, task, 'accept', {
+    dispatch_id: done.dispatch_id, evidence: '已核对恢复后的回执和执行次数。',
+  });
+  assert.equal(accepted.last_error, null);
+  const saved = await c.rawState(task.task_id);
+  assert.equal(saved.lastError, '');
+  assert.equal(taskSummary({ ...saved, lastError: 'Runner 未能启动。ENOENT' }).last_error, null);
   evidence('异常退出后恢复', done);
 });
 
