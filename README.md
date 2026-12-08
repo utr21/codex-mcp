@@ -1,5 +1,7 @@
 # Codex MCP 插件
 
+当前开发版本为 **v1.8.0-beta.1**。
+
 Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Codex CLI。你在 Antigravity 中通过 `/codex` 提出需求，Antigravity 整理任务和验收条件，Codex 在项目里排查问题、修改代码并运行测试。任务完成后，Antigravity 根据回执审阅结果。
 
 ## 项目能做什么
@@ -15,12 +17,20 @@ Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Co
 
 [查看 Codex 技能说明](skills/codex/SKILL.md)。
 
+## 协同任务
+
+需要跨轮等待回复、决策或独立验收的任务，可以用 `codex_task_create` 建立任务，再调用 `codex_task_control` 的 `start`。MCP 返回派发状态，现有 Runner 在后台执行。Codex 通过本轮 MCP 工具提交问题。AGY 在原聊天中读取并回复，随后用 `resume` 沿原 `thread_id` 继续。
+
+例如，迁移旧数据时，Codex 可以先询问保留期限。你可以让 AGY 回复，或者在 Codex Live 处理需要本人授权的决策。任务执行完成后，AGY 可读取退出状态、Git 改动和验收回执，独立记录验收结果。
+
+Codex Live 显示待处理事件。当前预发布版采用手动恢复入口，可从侧栏复制处理指令并在原 AGY 聊天提交。真实 Antigravity 原会话自动唤醒仍待宿主验收。短任务继续使用 `codex_run`、`codex_reply` 和 `codex_review`。[配置、升级与工具示例](docs/orchestration.md)
+
 ## 运行通道
 
 - 长任务使用 `scripts/codex-runner.mjs`，命令和参数见 `skills/codex/SKILL.md`。任务单保存为 UTF-8，通过 stdin 传给 Codex。后台任务完成时读取精简回执。
 - Git 仓库任务的回执自动附上派单前后的净文件改动及可统计的增删行数。二进制、超出读取预算的文件和长清单仍可显示有界摘要。摘要以本次工作目录所在仓库为准。
 - 提供验收计划后，回执自动附上 Codex 本轮命令事件的退出码和预期产物状态。产物只检查派单前后文件元数据，适用于大文件。后台任务可在任务单末尾附上 `codex-acceptance` JSON 代码块，短任务可给 `codex_run` 或 `codex_reply` 传 `acceptance` 对象。示例见 `skills/codex/SKILL.md`。
-- `codex_run`、`codex_reply`、`codex_review` 只用于短任务。MCP 执行时限为 10–160 秒，默认 160 秒。`codex_status` 只检查版本和登录状态。
+- `codex_run`、`codex_reply`、`codex_review` 只用于短任务。MCP 执行时限为 10–160 秒，默认 160 秒。`codex_status` 检查版本、登录与当前额度守卫状态。
 - 两条通道省略沙箱参数时使用完全访问 `danger-full-access`。只读任务显式传 `read-only`，仅允许写工作区时传 `workspace-write`。用 `thread_id` 续跑时沿用任务权限，服务会拒绝同一线程的并发续跑。
 - Windows 支持 Codex 桌面安装和 npm 包内的原生二进制。可用 `CODEX_CLI_PATH` 指定二进制。没有 override 时选择探测成功的最高版本。
 - 更新 MCP 工具字段后，在 Antigravity 中重启 `codex-mcp_codex`，让宿主用新的 `tools/list` 刷新缓存。
@@ -32,4 +42,4 @@ Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Co
 
 侧栏每分钟通过本机 Codex 查询剩余额度和重置时间。额度查询不消耗模型额度。切换本机 Codex 登录或兑换用量重置卡后，点击 **查询额度** 可立即获取最新结果。确认有可用额度后，等待中的后台任务自动继续。
 
-通过插件运行的任务带进程存活记录，便于查看长时间静默的工具调用。外部会话根据已写入的生命周期事件显示，暂时无法确认时标为待确认。详情增量读取日志，页面保留最近的步骤，列表只传摘要。
+通过插件运行的任务带进程存活记录，便于查看长时间静默的工具调用。外部会话根据已写入的生命周期事件显示，暂时无法确认时标为待确认。详情增量读取日志，页面保留最近的步骤，列表只传摘要。协同任务卡片显示状态、尝试次数、待回复消息和决策。侧栏接口沿用宿主注入的 UI token。

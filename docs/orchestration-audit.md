@@ -32,6 +32,18 @@ Orca 参考提交为 [`bcd77e3747776ee56d3ae929b6b811b19fde8b8b`](https://github
 
 ## 技术选型
 
+```mermaid
+flowchart LR
+    AGY[Antigravity 协调端] --> MCP[任务 MCP]
+    MCP --> Store[本地任务与事件]
+    MCP --> Runner[现有后台 Runner]
+    Runner --> CLI[Codex CLI]
+    CLI --> Worker[当前尝试的消息 MCP]
+    Worker --> Store
+    Runner --> Store
+    Store --> Live[Codex Live 与手动处理入口]
+```
+
 任务与事件同一批提交，待处理记录保留到确认。每次派发绑定自己的短期能力和本机进程创建标识。经过审计的执行事实、自动命令证据和人工验收结论分别存储。对未确认的副作用，协调者需先检查工作目录、产物和外部进程，再提交核查记录。
 
 存储使用同文件系统上的原子硬链接安装新修订，适用 NTFS 和常用 POSIX 文件系统。权限边界是本机用户进程和已配置的 Codex 沙箱。以同一 Windows 用户运行的完全访问进程具有该用户的文件权限，插件能力校验用于隔离协议客户端，不能代替 OS 隔离。

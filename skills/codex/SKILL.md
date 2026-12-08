@@ -45,6 +45,15 @@ description: >-
 
 只审查未提交改动时，也可以用 `--mode review --uncommitted --sandbox read-only`，同时传 `--cwd`、模型和档位。此用法无需任务单。
 
+### 持久协同任务
+
+预计需要等待问题、关键决策或异常恢复时，读取[协同工具说明](../../docs/orchestration.md)。用 `codex_task_create` 保存任务，再用 `codex_task_control` 的 `start` 派发。每次传输重试复用原 `operation_id`。在原 AGY 聊天保留 `task_id` 和创建时的 `request_key`，任务正文只写任务约束。
+
+收到侧栏提示或用户要求处理时，调用 `codex_task_inbox` 读取消息、`codex_task_status` 读取状态和回执。技术决策由 AGY 在授权范围内处理，用户级决策由用户在侧栏确认。收到有效答复并确认已到停止边界后，用 `resume` 续跑。恢复时按检查点先核对副作用。处理后确认消息和事件 ID。
+收到已有 `task_id` 时先查该任务。用原聊天中的 `request_key` 获取完整回执和待处理消息。
+
+当状态为 `awaiting_review` 时，按回执和实际证据独立验收。以回执的 `dispatch_id` 提交 `accept` 或 `reject`。验收失败时用原任务提交缺陷单，最多三次返工。原聊天通过用户提交处理指令继续。
+
 ## 通道 B · 短任务 MCP
 
 仅用于预计两分钟内完成的短任务。Antigravity 的 MCP 单次调用默认等待 180 秒。本插件的前台执行时限为 10–160 秒，默认 160 秒，包含 CLI 发现与启动。
@@ -82,7 +91,7 @@ description: >-
 
 使用同一 Codex 登录的插件任务共享额度状态。检测到额度耗尽后，暂停启动和续跑。切换本机 Codex 登录或兑换用量重置卡后，可点击 Codex Live 的「查询额度」立即检查。后台任务在确认有可用额度后继续。
 
-- **通道 A（`codex-runner.mjs`）**：启动前与运行中途都会自动检测额度。耗尽时冻结执行超时计时、静默等待恢复，恢复后自动断点续跑（保留原 `thread_id` 与验收计划）并在完成后唤醒 AGY。等待期间**禁止取消任务、禁止周期轮询、禁止由 AGY 越位代写代码**。
+- **通道 A（`codex-runner.mjs`）**在额度暂停时冻结执行时限，保留原 `thread_id` 和验收计划。持久协同任务若已经运行外部命令或其他 MCP 操作，先核查其副作用并填写恢复证据。由 Runner 检测额度变化，用户仍可取消任务。
 - **通道 B（MCP）**：若 `codex_run` / `codex_reply` / `codex_review` 返回 `CODEX_QUOTA_EXHAUSTED`，**禁止反复重试或由 AGY 自行代做**；应立即改为通过通道 A（`codex-runner.mjs`）后台挂起等待额度恢复，或向用户汇报预计重置时间并暂停当前对话。
 
 交付写明执行配置、`thread_id`、核心结果和验证状态。
