@@ -1,0 +1,12 @@
+{
+  "name": "codex-mcp",
+  "displayName": "Codex MCP",
+  "description": "Codex delegation for Antigravity with a streaming background runner, short MCP calls, and the Codex Live side pane.",
+  "version": "1.4.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/codex",
+    "检查本机 Codex CLI 状态和版本",
+    "/codex 审查当前未提交的 Git 改动"
+  ]
+}
