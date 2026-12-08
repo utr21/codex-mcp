@@ -2,7 +2,7 @@
 
 ## 配置与升级
 
-v1.8.0-beta.4 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。Windows 此前实测的 Codex CLI 为 `0.174.0-alpha.17`。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。
+v1.8.0 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。Windows 上已用 Antigravity 2.38.0 完成实机闭环验收。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。
 
 1. 等正在运行的插件任务结束。将旧插件目录备份到 Antigravity 的插件搜索目录之外。
 2. 解压版本包，使 `plugin.json`、`mcp_config.json`、`scripts/`、`sidecars/` 和 `skills/` 位于同一个 `codex-mcp` 插件根目录。
@@ -29,6 +29,8 @@ v1.8.0-beta.4 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI
 `codex_task_status` 的 `completion_wake.status` 显示投递阶段。`sent` 表示宿主命令退出码为 0。原聊天开启新一轮并完成独立验收是闭环通过的依据。宿主上下文缺失、额度暂停或投递失败时，原聊天可从 Codex Live 手动续接。侧栏重启时会扫描尚未尝试投递的完成事件。
 
 完成闭环的实机验收可用已知 UUID 的原 AGY 聊天执行一次只读任务。派发后结束该轮对话，等插件完成通知自行唤醒。随后核对相同的 `task_id`、`task_completed` 事件、回执的 `dispatch_id`、一次独立检查及最终 `accepted` 状态。
+
+[实机验收记录和复测提示词](orchestration-validation.md#agy-实机验收提示词)
 
 ## AGY MCP 工具
 
