@@ -6,6 +6,7 @@ import {
   normalizeSandbox, normalizeThreadId, prepareTask, resolveCodexBinary, validateCwd,
 } from './codex-exec.mjs';
 import { unobservedAcceptance } from './acceptance-receipt.mjs';
+import { attachTaskRunner } from './task-runtime.mjs';
 import {
   checkPreFlightQuota, confirmQuotaExhausted, formatQuotaPausedMessage,
   formatQuotaWindowsSummary, formatResetTime, formatWaitDuration, readQuotaAuth, waitForQuotaRecovery,
@@ -160,7 +161,7 @@ function createPausableTimer(timeoutSec, onTimeout) {
       clearTimeout(handle);
       handle = null;
     }
-    remainingMs = Math.max(60_000, remainingMs - (Date.now() - startedAt));
+    remainingMs = Math.max(0, remainingMs - (Date.now() - startedAt));
   }
 
   function clear() {
@@ -180,9 +181,11 @@ async function main() {
     console.log('node codex-runner.mjs --mode run|reply|review --cwd <dir> --sandbox <policy> --model <model> --effort <effort> --timeout <seconds> [--no-wait-quota] --prompt-file <file>\nreply requires --thread-id. review accepts --uncommitted, --base or --commit.\nWhen quota is exhausted, the runner waits for available quota under the current Codex login.');
     return;
   }
-  const opts = parseArgs(argv);
+  const managed = argv[0] === '--managed-task' && argv.length === 3
+    ? await attachTaskRunner(argv[1], argv[2]) : null;
+  const opts = managed?.options || parseArgs(argv);
   opts.cwd = validateCwd(opts.cwd);
-  Object.assign(opts, prepareTask(readPrompt(opts), opts.mode));
+  if (!managed) Object.assign(opts, prepareTask(readPrompt(opts), opts.mode));
   if (opts.mode !== 'review' && !opts.prompt) {
     throw new ArgumentError('缺少提示词，请传 --prompt-file、--prompt 或 stdin');
   }
@@ -200,11 +203,13 @@ async function main() {
   const onTerminate = () => stop(143, '收到 SIGTERM');
   process.on('SIGINT', onInterrupt);
   process.on('SIGTERM', onTerminate);
+  managed?.startWatching(controller);
 
   let binary;
   let result;
   let pauseCount = 0;
   let totalWaitedMs = 0;
+  let effectsNeedCheck = false;
 
   try {
     ({ selected: binary } = await resolveCodexBinary());
@@ -214,6 +219,7 @@ async function main() {
     const waitForRecovery = async (initialGate) => {
       timer.pause();
       pauseCount++;
+      await managed?.quotaPause(initialGate);
       const waited = await waitForQuotaRecovery({
         signal: controller.signal,
         binary,
@@ -260,20 +266,27 @@ async function main() {
         if (pauseCount === 0) logStep('📁', '工作目录: ' + currentOpts.cwd);
 
         const auth = await readQuotaAuth();
+        await managed?.beforeTurn();
         result = await executeCodex(binary, {
           ...currentOpts,
           signal: controller.signal,
-          onEvent: progress,
+          onEvent(event) {
+            managed?.onEvent(event);
+            progress(event);
+          },
+          onChild: managed?.onChild,
           onStop: (reason) => logStep('⏰', reason.message + '，正在终止 Codex 进程树'),
           onDiagnostic: (message) => console.error('[codex-runner] ' + message),
         });
 
+        if (managed && !await managed.afterTurn(result)) break;
         if (!result.failed || interruption || controller.signal.aborted) break;
 
         const quotaCheck = await confirmQuotaExhausted(result, { signal: controller.signal, binary, auth });
         if (!quotaCheck.exhausted) break;
 
-        if (!opts.waitQuota || pauseCount >= MAX_QUOTA_PAUSES) {
+        if (managed && !result.threadId) effectsNeedCheck = true;
+        if (!opts.waitQuota || pauseCount >= MAX_QUOTA_PAUSES || effectsNeedCheck) {
           result.errors = [formatQuotaPausedMessage(quotaCheck.gate), ...(result.errors || [])];
           result.code = 75;
           break;
@@ -287,7 +300,8 @@ async function main() {
             ...currentOpts,
             mode: 'reply',
             threadId: result.threadId,
-            prompt: RESUME_AFTER_QUOTA_PROMPT,
+            prompt: managed ? prepareTask(RESUME_AFTER_QUOTA_PROMPT, 'reply', opts.acceptance).prompt
+              : RESUME_AFTER_QUOTA_PROMPT,
             acceptance: opts.acceptance,
           };
         }
@@ -300,6 +314,7 @@ async function main() {
     };
   } finally {
     timer.clear();
+    managed?.stopWatching();
     process.off('SIGINT', onInterrupt);
     process.off('SIGTERM', onTerminate);
   }
@@ -310,11 +325,13 @@ async function main() {
       result.errors.unshift(controller.signal.reason.message);
     }
   }
+  const receipt = formatReceipt(result, binary);
+  if (managed) await managed.finish(result, receipt, { effectsNeedCheck });
   process.exitCode = result.failed ? (result.code || 1) : 0;
   const waitNote = totalWaitedMs > 0 ? ', 含等待额度=' + formatWaitDuration(totalWaitedMs) : '';
   logStep(result.failed ? '❌' : '✅', '结束 (exit=' + process.exitCode +
     ', 用时=' + Math.round((Date.now() - started) / 1000) + 's' + waitNote + ')');
-  process.stdout.write('\n=== CODEX FINAL RESULT ===\n' + formatReceipt(result, binary) + '\n');
+  process.stdout.write('\n=== CODEX FINAL RESULT ===\n' + receipt + '\n');
 }
 
 main().catch((e) => {

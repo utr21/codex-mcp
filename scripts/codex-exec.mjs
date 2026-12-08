@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { codexHome, createSessionActivity, THREAD_ID } from './session-activity.mjs';
 import { captureGitBaseline, summarizeGitChanges } from './git-receipt.mjs';
 import { createAcceptanceTracker, parseAcceptanceTask } from './acceptance-receipt.mjs';
+import { threadOwner } from './task-store.mjs';
 
 const execFileAsync = promisify(execFile);
 const isWindows = process.platform === 'win32';
@@ -282,7 +283,7 @@ export function buildCodexArgs(opts, outputFile) {
     for (const image of opts.images || []) args.push('-i', path.resolve(opts.cwd, image));
     args.push('-');
   }
-  return args;
+  return opts.workerSettings ? ['-c', opts.workerSettings.config, ...args] : args;
 }
 
 async function stopProcessTree(child) {
@@ -338,17 +339,24 @@ async function readReply(file) {
 function runChild(binary, args, opts, activity) {
   return new Promise((resolve, reject) => {
     opts.signal?.throwIfAborted();
+    const env = childEnv();
+    if (opts.workerSettings) {
+      for (const key of Object.keys(env)) if (/^ANTIGRAVITY_/i.test(key)) delete env[key];
+      Object.assign(env, opts.workerSettings.env);
+    }
     const child = spawn(binary.path, args, {
       cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-      detached: !isWindows, env: childEnv(),
+      detached: !isWindows, env,
     });
-    const state = { threadId: opts.threadId || '', usage: null, reply: '', errors: [], code: null };
+    const state = { threadId: opts.threadId || '', usage: null, reply: '', errors: [], code: null,
+      turnCompleted: false, stopConfirmed: true };
     let rawTail = '';
     let stderr = '';
     let closed = false;
     let settled = false;
     let terminalFailure = false;
     let stopping;
+    let starting = Promise.resolve();
     let activityUpdate = Promise.resolve();
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
 
@@ -376,10 +384,11 @@ function runChild(binary, args, opts, activity) {
       resolve({ ...state, activityUpdate });
     }
 
-    function abort() {
+    function stop(reason) {
       if (stopping || settled) return;
-      opts.onStop?.(opts.signal.reason);
+      opts.onStop?.(reason);
       stopping = stopProcessTree(child).then((warning) => {
+        state.stopConfirmed = !warning;
         addError(warning);
         if (!closed) {
           child.stdin.destroy();
@@ -392,6 +401,8 @@ function runChild(binary, args, opts, activity) {
       });
     }
 
+    function abort() { stop(opts.signal?.reason || new Error('Codex execution cancelled.')); }
+
     opts.signal?.addEventListener('abort', abort, { once: true });
     child.stdin.on('error', () => {});
     child.stderr.setEncoding('utf8').on('data', (text) => { stderr = (stderr + text).slice(-4096); });
@@ -403,8 +414,9 @@ function runChild(binary, args, opts, activity) {
       if (event.type === 'thread.started' && typeof event.thread_id === 'string') {
         state.threadId = event.thread_id;
         if (activity) activityUpdate = activity.start(event.thread_id).catch((e) => addError(e.message));
-      } else if (event.type === 'turn.completed' && event.usage) {
-        state.usage = event.usage;
+      } else if (event.type === 'turn.completed') {
+        state.turnCompleted = true;
+        if (event.usage) state.usage = event.usage;
       } else if (event.type === 'item.completed') {
         if (event.item?.type === 'agent_message' && typeof event.item.text === 'string') {
           state.reply = clipText(event.item.text, MAX_REPLY_BYTES);
@@ -422,10 +434,21 @@ function runChild(binary, args, opts, activity) {
     child.on('close', (code) => {
       closed = true;
       state.code = code;
-      if (!stopping) finish();
+      void starting.then(() => { if (!stopping) finish(); });
     });
     if (opts.signal?.aborted) abort();
-    child.stdin.end(!opts.signal?.aborted && args.at(-1) === '-' ? opts.prompt : '', 'utf8');
+    const sendPrompt = () => child.stdin.end(!opts.signal?.aborted && args.at(-1) === '-' ? opts.prompt : '', 'utf8');
+    if (opts.onChild) {
+      child.once('spawn', () => {
+        starting = Promise.resolve().then(() => opts.onChild(child.pid)).then(() => {
+          if (!settled && !stopping) sendPrompt();
+        }).catch((error) => {
+          terminalFailure = true;
+          addError(error.message);
+          stop(error);
+        });
+      });
+    } else sendPrompt();
   });
 }
 
@@ -449,7 +472,13 @@ export async function executeCodex(binary, opts) {
       throw new ArgumentError('Codex command line exceeds the Windows limit (32767 UTF-16 units). Reduce the number or length of image paths.');
     }
     opts.signal?.throwIfAborted();
-    if (knownThread) await activity.start(knownThread, true);
+    if (knownThread) {
+      const owner = await threadOwner(knownThread);
+      if (owner && owner !== opts.managedTaskId) {
+        throw new ArgumentError('该 Codex 会话归属任务 ' + owner + '，请通过任务恢复入口续跑。');
+      }
+      await activity.start(knownThread, true);
+    }
     const [baseline, before] = await Promise.all([
       captureGitBaseline(opts.cwd, opts.signal),
       acceptance?.snapshot(),
