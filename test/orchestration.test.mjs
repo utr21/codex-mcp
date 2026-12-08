@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { observeProcess } from '../scripts/process-identity.mjs';
+import { observeProcess, processIdentity } from '../scripts/process-identity.mjs';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -362,6 +362,52 @@ test('Runner 异常终止后先核对存活进程和副作用，再独占恢复'
   assert.equal(done.thread_id, running.threadId);
   assert.equal((await traces(c, 'turn')).length, 2);
   evidence('异常退出后恢复', done);
+});
+
+test('决策等待中 Runner 失联，清理遗留进程后能按原决策和检查点恢复', async (t) => {
+  const c = await makeCase(t);
+  const task = await c.create('DRAIN_GATE HANG_BEFORE_CHECKPOINT');
+  await control(c.client, task, 'start');
+  await status(c.client, task, 'waiting_decision');
+  const original = await poll(() => c.rawState(task.task_id), (snap) => snap?.threadId && snap.dispatch?.child);
+  assert.equal(original.dispatch.boundary, 'draining');
+
+  await c.stopRecorded(original.dispatch.owner, false);
+  await poll(() => observeProcess(original.dispatch.owner), (state) => state === 'absent');
+  await c.stopRecorded(original.dispatch.child, true);
+  await poll(() => observeProcess(original.dispatch.child), (state) => state === 'absent');
+
+  // Model a surviving CLI independently of the Windows fixture's inherited pipes.
+  const survivor = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { windowsHide: true, stdio: 'ignore' });
+  const closed = once(survivor, 'close');
+  t.after(async () => {
+    if (survivor.exitCode === null && survivor.signalCode === null) survivor.kill('SIGKILL');
+    await closed;
+  });
+  await once(survivor, 'spawn');
+  const liveChild = await processIdentity(survivor.pid);
+  assert(liveChild);
+  await exec(process.execPath, ['--input-type=module', '-e', [
+    "import { updateTask } from './scripts/task-store.mjs';",
+    'const [taskId, identity] = process.argv.slice(1);',
+    'await updateTask(taskId, (task) => { task.dispatch.child = JSON.parse(identity); return task; });',
+  ].join('\n'), task.task_id, JSON.stringify(liveChild)], { env: c.env, cwd: root, windowsHide: true });
+
+  await status(c.client, task, 'unknown');
+  survivor.kill('SIGKILL');
+  await closed;
+  const recovered = await status(c.client, task, 'waiting_decision');
+  assert.equal(recovered.checkpoint, 'check_effects');
+
+  const [gate] = await c.client.tool('codex_task_gate', task);
+  assert.equal(gate.status, 'pending');
+  await c.client.tool('codex_task_gate', { ...task, gate_id: gate.id, decision: 'approve', option: 'A' });
+  assert.equal((await c.client.raw('codex_task_control', { ...task, operation: 'resume', operation_id: randomUUID() })).isError, true);
+  await control(c.client, task, 'resume', { evidence: '已确认遗留进程停止，并核查夹具未生成文件。' });
+  const done = await status(c.client, task, 'awaiting_review');
+  assert.equal(done.thread_id, original.threadId);
+  assert.equal((await traces(c, 'turn')).length, 2);
+  evidence('遗留进程、原决策和副作用核查', done, { gate_id: gate.id });
 });
 
 test('额度仍暂停时的取消不会因额度恢复重新派发', async (t) => {

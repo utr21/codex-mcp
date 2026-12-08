@@ -21,7 +21,9 @@ Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Co
 
 需要跨轮等待回复、决策或独立验收的任务，可以用 `codex_task_create` 建立任务，再调用 `codex_task_control` 的 `start`。MCP 返回派发状态，现有 Runner 在后台执行。Codex 通过本轮 MCP 工具提交问题。AGY 在原聊天中读取并回复，随后用 `resume` 沿原 `thread_id` 继续。
 
-例如，迁移旧数据时，Codex 可以先询问保留期限。你可以让 AGY 回复，或者在 Codex Live 处理需要本人授权的决策。任务执行完成后，AGY 可读取退出状态、Git 改动和验收回执，独立记录验收结果。
+> `/codex` 创建一个只读协同任务，核查旧数据导出的字段和保留期限。期限不明确时暂停提问，完成后把检查结果交给 AGY 验收。
+
+运行需要 Node.js 20.17.0 或更新版本、可用的本机 Codex CLI，以及已加载的插件 MCP 和 Codex Live。需要本人授权的决策可以在 Codex Live 处理。任务执行完成后，AGY 可依据退出状态、Git 改动和验收回执独立记录验收结果。
 
 Codex Live 显示待处理事件。当前预发布版采用手动恢复入口，可从侧栏复制处理指令并在原 AGY 聊天提交。真实 Antigravity 原会话自动唤醒仍待宿主验收。短任务继续使用 `codex_run`、`codex_reply` 和 `codex_review`。[配置、升级与工具示例](docs/orchestration.md)
 

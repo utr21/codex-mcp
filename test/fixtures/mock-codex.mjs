@@ -80,7 +80,8 @@ else if (args.includes('app-server')) {
         await trace({ kind: 'request_gate', id, task: worker });
         const draining = prompt.includes('DRAIN_GATE');
         if (draining) out({ type: 'item.started', item: { id: 'active-command', type: 'command_execution', command: 'fixture checks' } });
-        const completion = draining ? delay(1250).then(async () => {
+        const drainMs = prompt.includes('HANG_BEFORE_CHECKPOINT') ? 60_000 : 1250;
+        const completion = draining ? delay(drainMs).then(async () => {
           await trace({ kind: 'command_closed', task: worker });
           out({ type: 'item.completed', item: {
             id: 'active-command', type: 'command_execution', command: 'fixture checks', status: 'completed', exit_code: 0,

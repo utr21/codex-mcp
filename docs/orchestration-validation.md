@@ -9,7 +9,7 @@
 | A 普通任务与独立验收 | PARTIAL | 真实 Codex 以 0 退出，MCP 保存执行回执和完成事件。测试协调端读取并核查回执后把任务转为 `accepted`。真实 AGY 派单及终审受宿主测试条件限制。 |
 | B 双向通信 | PARTIAL | 真实 Codex 经 Worker MCP 提问。测试协调端按问题 ID 回复，Codex 在原 `thread_id` 读取回复并继续。集成套件覆盖乱序答复、重复投递、确认、跨任务访问和 MCP 重启。真实 AGY 聊天的收发待验收。 |
 | C 决策门 | PARTIAL | 真实 Codex 请求技术决策，测试协调端批准后沿原会话续跑。Windows 集成覆盖外部命令收束、侧栏审批鉴权、用户批准与拒绝、过期、重复、取消及等待决策时 MCP 重启。真实 AGY 模型处理决策待验收。 |
-| D 进程中断与任务恢复 | PASS | Windows 集成终止 Runner，观察孤儿进程、识别失联、核查副作用并恢复。两条并发恢复请求只启动一次 CLI。MCP 重启后仍可获取信息。未提交的中断写入文件不影响已提交修订。 |
+| D 进程中断与任务恢复 | PASS | Windows 集成终止 Runner，模拟存活的遗留 CLI，识别失联、核查副作用并恢复。决策等待中断后保留原决策，清理遗留进程后可回到等待状态。两条并发恢复请求只启动一次 CLI。MCP 重启后仍可获取信息。未提交的中断写入文件不影响已提交修订。 |
 | E 额度暂停、计时和恢复 | PASS | 模拟配额服务验证启动和运行中熔断。30 秒执行预算在暂停超 30 秒后仍可续用，恢复沿用原 `thread_id`。已执行外部动作的任务进入 `check_effects`。 |
 | F 完成通知与 AGY 自动唤醒 | BLOCKED | 完成事件与执行状态同一修订保存。续跑探测证实事件可读和确认。原 AGY 会话送达及自动唤醒须在授权宿主中另行验证。 |
 | G 故障组合 | PASS | 集成测试覆盖决策等待、MCP 重启、额度暂停和两项任务并发，其中一项取消。额度恢复后仅批准任务续跑一次，决策回复随原会话交付，取消项拒绝迟到审批。 |
@@ -32,7 +32,7 @@
 
 | 测试类别 | 命令与退出码 | 覆盖 |
 | --- | --- | --- |
-| Windows 集成与模拟故障 | `node --test test/orchestration.test.mjs`，退出 0，12/12 | 实际 Windows 子进程、真实 Node MCP stdio、任务文件和环回侧栏 HTTP。Codex 模型及额度响应由测试夹具提供。 |
+| Windows 集成与模拟故障 | `node --test test/orchestration.test.mjs`，退出 0，13/13 | 实际 Windows 子进程、真实 Node MCP stdio、任务文件和环回侧栏 HTTP。Codex 模型及额度响应由测试夹具提供。 |
 | 真实 CLI | `node test/real-cli-smoke.mjs`，退出 0 | 真实模型调用 Worker MCP。验证提问、结构化答复、决策、原线程续跑、完成事件和独立协调端终审。脚本会发起真实模型轮次。 |
 | 历史 Windows 回归 | `node --test <四个历史回归脚本>`，退出 0，27/27 | `codex_run`、`codex_reply`、`codex_review`、`codex_status`、原 Runner、续跑、额度缓存和手动刷新、登录切换、超时与进程树清理、Windows CLI 识别、原沙箱参数、Git 摘要、真实退出码、预期产物、执行回执、Codex Live 与 120 MiB 会话文件。 |
 | 单元断言 | 并入以上套件 | 进程身份、验收解析、Git 摘要和旧会话解析。 |

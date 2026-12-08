@@ -19,7 +19,7 @@ const TRANSITIONS = {
   quota_paused: ['running', 'waiting_retry', 'waiting_decision', 'waiting_input', 'unknown', 'failed', 'cancelled'],
   waiting_decision: ['waiting_input', 'waiting_retry', 'recovering', 'unknown', 'failed', 'cancelled'],
   waiting_input: ['waiting_decision', 'waiting_retry', 'recovering', 'unknown', 'failed', 'cancelled'],
-  unknown: ['recovering', 'waiting_retry', 'failed', 'cancelled'],
+  unknown: ['recovering', 'waiting_retry', 'waiting_decision', 'waiting_input', 'failed', 'cancelled'],
   recovering: ['starting', 'waiting_retry', 'unknown', 'cancelled'],
   waiting_retry: ['recovering', 'starting', 'cancelled', 'failed'],
   awaiting_review: ['accepted', 'rejected', 'cancelled'],
@@ -191,10 +191,13 @@ export async function reconcileTask(id, key) {
     const blockers = taskBlockers(task);
     if (task.cancelAt) {
       transition(task, 'cancelled', '已确认原进程退出并保留取消请求', 'task_cancelled');
-    } else if (blockers.decisions.length || blockers.questions.length) {
-      event(task, 'task_recovery_failed', { reason: task.lastError });
     } else if (blockers.denied || blockers.expiredQuestion) {
       transition(task, 'failed', '阻塞决策未获批准或回复已过期', 'task_failed');
+    } else if (blockers.decisions.length || blockers.questions.length) {
+      const waiting = blockers.decisions.length ? 'waiting_decision' : 'waiting_input';
+      if (!transition(task, waiting, task.lastError, 'task_recovery_failed')) {
+        event(task, 'task_recovery_failed', { reason: task.lastError });
+      }
     } else {
       transition(task, 'waiting_retry', task.lastError, 'task_recovery_failed');
     }

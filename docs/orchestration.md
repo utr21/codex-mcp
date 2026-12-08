@@ -17,7 +17,7 @@ v1.8.0-beta.1 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI
 1. 调用 `codex_task_create`，传入绝对 `cwd`、精简 `prompt`、由系统生成的随机 UUID v4 `request_key`，以及需要的 `sandbox`、`model`、`reasoning_effort`、`timeout_sec`、`acceptance`。例如任务要求核对报表导出的 CSV 容量，明确 `sandbox` 为 `read-only` 并给出只读检查。
 2. 用返回的 `task_id`、原 `request_key` 和新的随机 UUID v4 `operation_id` 调用 `codex_task_control`，指定 `operation` 为 `start`。工具返回后可在 Codex Live 查看进展。有通信异常时，用同一个 `operation_id` 重试同一请求。
 3. Codex 可调用 `codex_worker_send` 发问，或调用 `codex_worker_gate` 请求决策。阻塞请求先入库，Runner 收束本轮执行后释放资源。AGY 用 `codex_task_inbox` 获取问题，用 `codex_task_send` 提交 `type=answer`，`correlation_id` 填原问题的 `id`。技术决策由 `codex_task_gate` 处理。用户级决策由用户在 Codex Live 选择并批准或拒绝。
-4. 等 `codex_task_status` 显示等待状态且 `checkpoint` 为 `stopped`，并且已处理所有阻塞项，再用 `codex_task_control` 的 `resume`。异常退出后的 `check_effects` 需要先核对工作区、外部进程和产物，并提交 `evidence`。额度不足时由 Runner 等待，Codex 恢复同一 `thread_id` 后调用 `codex_worker_inbox` 读取答复。
+4. 等 `codex_task_status` 显示 `checkpoint=stopped` 并处理所有阻塞项后，用 `codex_task_control` 的 `resume`。异常退出后的 `check_effects` 还需要核对工作区、外部进程和产物，并提交 `evidence`。原进程确认退出后，待回复的问题或决策会保留。额度不足时由 Runner 等待，Codex 恢复同一 `thread_id` 后调用 `codex_worker_inbox` 读取答复。
 5. `awaiting_review` 表示已看到 Codex 轮次完成和程序退出、回执已保存。AGY 读取 `receipt`、核查改动和验收证据，再传当前回执的 `dispatch_id` 和 `evidence` 执行 `accept` 或 `reject`。已有失败项的回执需先返工。用 `resume` 和 `brief` 派发本次缺陷单。
 
 用 `codex_task_inbox` 的 `ack_ids` 确认已处理的消息或事件。读取后可以重复确认。自动完成通知指持久事件和侧栏显示。原 AGY 聊天可使用侧栏的「复制处理指令」继续，`request_key` 从该聊天创建任务时的工具调用取得。当前预发布版的原 AGY 聊天模型唤醒待验收。
