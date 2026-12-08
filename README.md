@@ -1,6 +1,19 @@
 # Codex MCP 插件
 
-Antigravity 插件提供 `/codex` 技能、短任务 MCP 工具、后台运行器和 Codex Live 侧栏。探索、实现和验证由 Codex 负责，Antigravity 用于派单与终审。
+Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Codex CLI。你在 Antigravity 中通过 `/codex` 提出需求，Antigravity 整理任务和验收条件，Codex 在项目里排查问题、修改代码并运行测试。任务完成后，Antigravity 根据回执审阅结果。
+
+## 项目能做什么
+
+- **短任务直接返回，长任务后台执行。** 简短的任务通过 MCP 执行，耗时较长的改动或测试交给后台运行器，避开单次 MCP 调用的时限。
+- **在 Codex Live 查看进度。** Antigravity 侧栏显示会话状态、最近的执行步骤、Codex 剩余额度和重置时间。
+- **用回执核对改动和验收结果。** Git 仓库任务结束后附上文件改动摘要。派单时提供验收计划，回执还会记录相关命令的退出状态和预期产物的检查结果。
+- **额度恢复后继续后台任务。** Codex 额度耗尽时，后台运行器可以暂停任务，并在额度恢复后沿用原会话继续执行。
+
+## 任务示例
+
+> `/codex` 修复报表导出失败的问题。运行 `npm test` 验证修改，并确认能正常生成 CSV 文件。
+
+[查看 Codex 技能说明](skills/codex/SKILL.md)。
 
 ## 运行通道
 
