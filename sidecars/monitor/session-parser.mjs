@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { codexHome, readSessionActivity } from '../../scripts/session-activity.mjs';
 import { clipText } from '../../scripts/codex-exec.mjs';
+import { newTelemetry, observeTelemetry, telemetryView } from './model-telemetry.mjs';
 
 const INDEX_TTL_MS = 8_000;
 const EXTERNAL_ACTIVITY_MS = 30_000;
@@ -346,12 +347,13 @@ export async function listRecentSessions({ limit = 15, offset = 0, paged = false
   return results.filter(Boolean).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
 }
 
-function beginParse(entry) {
+function beginParse(entry, measure = true) {
   return {
     meta: beginMetadata(entry), stamp: entry.stamp, inode: entry.inode, offset: 0, size: 0,
     lastSpan: [], spanBytes: 0, longLine: false,
     steps: [], stepBytes: 0, totalSteps: 0, inflight: new Map(),
     pendingReasoning: 0, reasoningTs: null, lastFinal: '',
+    telemetry: measure ? newTelemetry() : null,
     counts: { commentary: 0, command: 0, file: 0, tool: 0, search: 0, reasoning: 0 },
   };
 }
@@ -456,6 +458,9 @@ function addCompleted(state, ts, item) {
 
 function parseEvent(state, event) {
   updateMetadata(state.meta, event);
+  if (state.telemetry && (!event.payload?.thread_id || event.payload.thread_id === state.meta.id)) {
+    observeTelemetry(state.telemetry, event);
+  }
   const p = event.payload || {};
   const ts = typeof event.timestamp === 'string' ? event.timestamp : null;
   if (event.type === 'event_msg') {
@@ -486,7 +491,10 @@ function parseEvent(state, event) {
 function largeLineEvent(prefix) {
   // Native Codex JSONL records place these structural fields before the
   // payload body. Preserve turn boundaries even when the body is oversized.
-  const match = /^\{"timestamp":"([^"]+)","type":"([^"]+)","payload":\{"type":"([^"]+)"/.exec(prefix.toString('utf8'));
+  const text = prefix.toString('utf8');
+  const compacted = /^\{"timestamp":"([^"]+)","type":"compacted","payload":\{/.exec(text);
+  if (compacted) return { timestamp: compacted[1], type: 'compacted' };
+  const match = /^\{"timestamp":"([^"]+)","type":"([^"]+)","payload":\{"type":"([^"]+)"/.exec(text);
   if (!match) return null;
   return { timestamp: match[1], type: match[2], payload: { type: match[3] } };
 }
@@ -512,6 +520,7 @@ function consume(state, chunk) {
       const line = Buffer.concat(state.lastSpan, state.spanBytes);
       const event = state.longLine ? largeLineEvent(line) : parseLine(line);
       if (event) parseEvent(state, event);
+      else if (state.telemetry && !state.longLine && line.toString('utf8').trim()) state.telemetry.corruptLines++;
       state.lastSpan = [];
       state.spanBytes = 0;
       state.longLine = false;
@@ -521,7 +530,9 @@ function consume(state, chunk) {
 }
 
 function parseCost(state) {
-  return 2048 + state.stepBytes + state.spanBytes + state.inflight.size * 2048;
+  const runtime = state.telemetry;
+  return 4096 + state.stepBytes + state.spanBytes + state.inflight.size * 2048 +
+    (runtime ? runtime.turns.length * 1024 + runtime.items.size * 192 : 0);
 }
 
 function cacheParse(entry, state) {
@@ -544,6 +555,7 @@ function withFinalLine(state) {
   const preview = {
     ...state, meta: { ...state.meta }, counts: { ...state.counts },
     steps: state.steps.slice(), inflight: new Map(state.inflight),
+    telemetry: state.telemetry ? structuredClone(state.telemetry) : null,
   };
   parseEvent(preview, event);
   return preview;
@@ -595,6 +607,7 @@ function detailView(entry, state, activity, maxSteps) {
     turnStartedAt: new Date(start).toISOString(),
     durationSec: Math.max(0, Math.round((end - start) / 1000)),
     usage: raw.usage, counts: { ...state.counts }, size: entry.size, mtimeMs: latest,
+    telemetry: telemetryView(state.telemetry),
   };
   const steps = state.steps.map(({ step }) => step);
   let next = state.totalSteps;
@@ -649,11 +662,18 @@ export async function findSessionById(sessionId) {
   return entry ? parseSessionFile(entry.file) : null;
 }
 
+export async function readTelemetryTurns(sessionId) {
+  const entry = await sessionEntry(sessionId);
+  if (!entry) return null;
+  const { telemetry } = withFinalLine(await readDetail(entry));
+  return { turns: telemetry.turns, partial: telemetry.turnsTruncated || telemetry.partial || !!telemetry.corruptLines };
+}
+
 // History is read from the original session file, with bounded results and a stable step cursor.
 export async function readSessionHistory(sessionId, { before, q = '', kind = 'all', step, signal } = {}) {
   const entry = await sessionEntry(sessionId);
   if (!entry) return null;
-  const state = beginParse(entry);
+  const state = beginParse(entry, false);
   const selected = [];
   let total = 0;
   let content = null;

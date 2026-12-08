@@ -40,6 +40,12 @@
   <main id="content" class="content">
     <section id="execution" class="panel" role="tabpanel" aria-labelledby="tab-execution">
       <div id="metaBox" class="execution-summary"><div class="empty">等待会话数据</div></div>
+      <details id="runtimeDetails" class="runtime-details" hidden>
+        <summary aria-label="模型运行指标">
+          <span id="runtimeSummary" class="runtime-summary"></span>
+        </summary>
+        <div id="runtimeContent" class="runtime-content"></div>
+      </details>
       <section aria-label="执行日志" class="timeline-section">
         <div class="section-heading"><h2>执行日志</h2><button type="button" id="orderBtn" title="日志顺序">最新在后</button></div>
         <div class="timeline-tools">

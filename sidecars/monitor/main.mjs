@@ -181,8 +181,9 @@ async function start() {
     }
     if (url.pathname === '/api/task') {
       const id = url.searchParams.get('id');
-      if (!TASK_ID.test(id || '')) return json(res, 400, { error: '无效任务 ID。' });
-      const data = await dashboardTask(id);
+      const runtime = url.searchParams.get('runtime');
+      if (!TASK_ID.test(id || '') || (runtime !== null && runtime !== '1')) return json(res, 400, { error: '无效任务查询参数。' });
+      const data = await dashboardTask(id, runtime === '1');
       return data ? conditioned(req, res, data) : json(res, 404, { error: '任务不存在。' });
     }
     if (url.pathname === '/api/session-list') {

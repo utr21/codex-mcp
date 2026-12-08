@@ -31,6 +31,8 @@ const waiting = new Set(['waiting_input', 'waiting_decision', 'quota_paused', 'w
 const good = new Set(['running', 'completed', 'accepted', 'approved', 'sent']);
 const bad = new Set(['failed', 'rejected', 'aborted']);
 const formatNumber = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 });
+const formatTokenTotal = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
+const formatExact = new Intl.NumberFormat('zh-CN');
 const formatTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const formatDate = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 
@@ -379,6 +381,104 @@ function taskForSession() {
   return dashboard?.tasks.find((item) => item.thread_id === currentSession) || null;
 }
 
+function exact(value) {
+  return Number.isFinite(value) ? formatExact.format(value) : '未记录';
+}
+
+function percent(value) {
+  return Number.isFinite(value) ? value.toFixed(1) + '%' : '未知';
+}
+
+function durationMs(value) {
+  if (!Number.isFinite(value)) return '未记录';
+  return value < 1000 ? value + ' ms' : value < 60000 ? (value / 1000).toFixed(1) + ' 秒' : duration(Math.round(value / 1000));
+}
+
+function runtimeGroup(title, pairs) {
+  const values = node('dl', 'runtime-values');
+  for (const [label, value] of pairs) append(values, node('dt', '', label), node('dd', '', value));
+  return append(node('section', 'runtime-group'), node('h3', '', title), values);
+}
+
+function usageRows(usage) {
+  return [
+    ['输入', exact(usage?.input_tokens)], ['缓存读取', exact(usage?.cached_input_tokens)],
+    ['未缓存输入', exact(usage?.uncached_input_tokens)], ['输出', exact(usage?.output_tokens)],
+    ['其中推理', exact(usage?.reasoning_output_tokens)],
+    ...(Number.isFinite(usage?.cache_write_input_tokens) ? [['缓存写入', exact(usage.cache_write_input_tokens)]] : []),
+    ['Token 总量', exact(usage?.total_tokens)], ['缓存命中率', percent(usage?.cachePercent)],
+  ];
+}
+
+function collaborationGroup(data) {
+  if (!data) return runtimeGroup('Agent 协同', [['任务指标', '暂无明确关联']]);
+  return runtimeGroup(data.partial ? 'Agent 协同 · 部分记录' : 'Agent 协同', [
+    ['派发 / 尝试', exact(data.dispatches) + ' / ' + exact(data.attempts)],
+    ['完成通知已发送', exact(data.notificationsSent)], ['原对话自动唤醒次数', '宿主回执缺失'],
+    ['可核实的原会话恢复', exact(data.model?.resumes)], ['决策请求', exact(data.requestedDecisions)],
+    ['用户决策累计等待', durationMs(data.userDecisionMs)], ['AGY 回复累计等待', durationMs(data.replyMs)],
+    ['已配对额度暂停', durationMs(data.quotaMs)], ['独立验收记录', exact(data.reviews)],
+    ['返工预留 / 可核实执行', exact(data.reworkReservations) + ' / ' + exact(data.model?.reworksExecuted)],
+    ['已记录轮次耗时之和', durationMs(data.model?.executionMs)], ['任务墙钟耗时', durationMs(data.wallMs)],
+  ]);
+}
+
+function taskModelGroups(model) {
+  if (!model) return null;
+  const groups = append(node('div'), runtimeGroup(model.partial ? '任务用量 · 部分记录' : '任务用量', [
+    ...usageRows(model.usage), ['已关联轮次', exact(model.turns)], ['上下文压缩', exact(model.compactions)],
+  ]));
+  for (const dispatch of model.dispatches) {
+    groups.append(runtimeGroup('派发 ' + dispatch.id.slice(0, 8), usageRows(dispatch.usage)));
+  }
+  return groups;
+}
+
+function sessionTaskRuntime() {
+  const choices = (dashboard?.tasks || []).filter((row) => row.thread_id === currentSession);
+  const id = activeDetail?.thread_id === currentSession ? activeDetail.task_id : choices.length === 1 ? choices[0].task_id : null;
+  return id ? taskDetails.get(id)?.telemetry || null : null;
+}
+
+function renderRuntime(meta) {
+  const panel = $('runtimeDetails');
+  panel.hidden = !meta;
+  if (!meta) return;
+  const data = meta.telemetry || {};
+  const usage = data.usage;
+  const context = data.context;
+  replaceIfChanged($('runtimeSummary'), JSON.stringify([usage, context, data.firstTokenMs, data.compactions, data.status]), () => {
+    const headline = append(node('span', 'runtime-line'),
+      node('span', '', (data.status === 'partial' ? '会话部分 Token ' : '会话 Token ') +
+        (Number.isFinite(usage?.total_tokens) ? formatTokenTotal.format(usage.total_tokens) : '未记录')),
+      node('span', 'cache-value', '缓存 ' + percent(usage?.cachePercent)),
+      context && node('span', context.percent >= 85 ? 'warn-text' : '', '上下文 ' + percent(context.percent)));
+    const performance = append(node('span', 'runtime-line muted'),
+      Number.isFinite(data.firstTokenMs) && node('span', '', '轮次首 Token ' + durationMs(data.firstTokenMs)),
+      (data.turns > 0 || data.compactions > 0) && node('span', '', '压缩 ' + data.compactions + ' 次'));
+    return append(document.createDocumentFragment(), headline, performance.childElementCount ? performance : null);
+  });
+  if (!panel.open) return;
+  const collab = sessionTaskRuntime();
+  replaceIfChanged($('runtimeContent'), JSON.stringify([meta.id, data, collab]), () => {
+    const reason = data.status === 'partial' ? '历史记录存在缺口或累计回退' : data.status === 'missing' ? '尚无有效用量快照' : '';
+    const tokenGroup = runtimeGroup('Token 统计 · 会话累计', [...usageRows(usage), ['原生执行轮次', exact(data.turns)],
+      ['当前轮次 Token / 缓存', exact(data.turnUsage?.total_tokens) + ' / ' + percent(data.turnUsage?.cachePercent)],
+      ['最近请求 Token / 缓存', exact(data.lastUsage?.total_tokens) + ' / ' + percent(data.lastUsage?.cachePercent)]]);
+    const perfGroup = runtimeGroup('模型性能与上下文', [
+      ['轮次首 Token', durationMs(data.firstTokenMs)], ['工具耗时之和', durationMs(data.toolsMs)],
+      ['其中命令执行', durationMs(data.tools?.CommandExecution)], ['其中文件工具', durationMs(data.tools?.FileChange)],
+      ['其中 MCP 工具', durationMs(data.tools?.McpToolCall)], ['上下文有效容量', exact(context?.window)],
+      ['上下文已用 / 剩余', exact(context?.used) + ' / ' + exact(context?.remaining)],
+      ['上下文占用率', percent(context?.percent)], ['压缩次数', exact(data.compactions)],
+      ['最近压缩', time(data.lastCompactionAt) || '未记录'],
+    ]);
+    perfGroup.append(node('span', 'runtime-scope muted', '本机日志未提供完整的请求级耗时、生成速度或重试记录。'));
+    return append(document.createDocumentFragment(), tokenGroup, perfGroup, collaborationGroup(collab),
+      node('span', 'runtime-scope muted', ['来源：Codex 本机日志', data.updatedAt && '用量更新 ' + time(data.updatedAt, true), reason].filter(Boolean).join(' · ')));
+  });
+}
+
 function renderExecution() {
   const metaBox = $('metaBox');
   const detail = displayedSession;
@@ -386,6 +486,7 @@ function renderExecution() {
   if (!detail) {
     replaceIfChanged(metaBox, 'blank:' + currentSession, () =>
       node('div', 'empty', currentSession ? '读取会话记录…' : '暂无 Codex 会话'));
+    renderRuntime(null);
     renderTimeline();
     return;
   }
@@ -417,16 +518,13 @@ function renderExecution() {
   });
   const metrics = metaBox.querySelector('[data-metrics]');
   const counters = meta.counts || {};
-  const usage = meta.usage || {};
-  if (metrics) replaceIfChanged(metrics, JSON.stringify([elapsed, usage, detail.totalSteps, counters]), () => {
+  if (metrics) replaceIfChanged(metrics, JSON.stringify([elapsed, detail.totalSteps, counters]), () => {
     const fragment = document.createDocumentFragment();
-    const tokenMetric = metric('Tokens', number(usage.total_tokens));
-    if (Number.isFinite(usage.input_tokens)) tokenMetric.title = '输入 ' + number(usage.input_tokens) +
-      ' · 缓存 ' + number(usage.cached_input_tokens) + ' · 输出 ' + number(usage.output_tokens);
     const stepMetric = metric('命令 ' + number(counters.command) + ' / 文件 ' + number(counters.file), number(detail.totalSteps) + ' 步');
-    fragment.append(metric('耗时', duration(elapsed)), tokenMetric, stepMetric);
+    fragment.append(metric('耗时', duration(elapsed)), stepMetric);
     return fragment;
   });
+  renderRuntime(meta);
   renderTimeline();
 }
 
@@ -646,8 +744,8 @@ function descriptionForTask(task) {
     task.pending_decisions ? '决策 ' + task.pending_decisions : ''].filter(Boolean);
 }
 
-async function readTaskDetail(id, signal) {
-  const task = await get('/api/task?' + new URLSearchParams({ id }), signal);
+async function readTaskDetail(id, signal, runtime = false) {
+  const task = await get('/api/task?' + new URLSearchParams({ id, ...(runtime && { runtime: '1' }) }), signal);
   taskDetails.delete(id);
   taskDetails.set(id, task);
   if (taskDetails.size > 16) taskDetails.delete(taskDetails.keys().next().value);
@@ -681,7 +779,7 @@ function taskRecord(row) {
     openDetails.set('task-' + row.task_id, item.open);
     if (item.open) {
       selectTask(row.task_id);
-      void readTaskDetail(row.task_id, AbortSignal.timeout(7000))
+      void readTaskDetail(row.task_id, AbortSignal.timeout(7000), true)
         .then((data) => renderTaskBody(detail, data))
         .catch((error) => { if (detail.isConnected) detail.textContent = error.message; });
     }
@@ -754,7 +852,7 @@ function handlingInstruction(task) {
 }
 
 function renderTaskBody(parent, task) {
-  replaceIfChanged(parent, task.task_id + ':' + task.revision, () => {
+  replaceIfChanged(parent, task.task_id + ':' + task.revision + ':' + JSON.stringify(task.telemetry), () => {
     const fragment = document.createDocumentFragment();
     const actions = node('div', 'btn-row');
     if (task.thread_id) actions.append(button('查看执行', () => {
@@ -774,6 +872,8 @@ function renderTaskBody(parent, task) {
       'task-params-' + task.task_id));
     const wakes = showWake(task);
     if (wakes) fragment.append(wakes);
+    if (task.telemetry) fragment.append(disclosure('任务运行指标', append(node('div'),
+      collaborationGroup(task.telemetry), taskModelGroups(task.telemetry.model)), 'task-runtime-' + task.task_id));
     const completion = task.events.filter((item) => item.type === 'task_completed');
     for (const event of completion.slice(-1)) {
       fragment.append(node('span', 'muted', '完成事件 ' + deliveryLabel(event.deliveryStatus) + ' · ' + time(event.at)));
@@ -1083,7 +1183,9 @@ async function refresh() {
     sessionOptions();
   }
   const tasksToRead = [];
-  if (currentTask) tasksToRead.push(readTaskDetail(currentTask, signal));
+  const runtimeTask = currentTab === 'execution' && $('runtimeDetails').open ? taskForSession()?.task_id : null;
+  if (currentTask && currentTask !== runtimeTask) tasksToRead.push(readTaskDetail(currentTask, signal, currentTab === 'tasks'));
+  if (runtimeTask) tasksToRead.push(readTaskDetail(runtimeTask, signal, true));
   if (currentTab === 'execution' && currentSession) {
     const session = currentSession;
     tasksToRead.push(get('/api/session?' + new URLSearchParams({ id: session }), signal).then((value) => {
@@ -1109,6 +1211,11 @@ $('sessionSelect').addEventListener('change', () => {
   selectSession($('sessionSelect').value, true);
   setTab('execution');
   if (logQuery.trim()) void loadHistory();
+});
+$('runtimeDetails').addEventListener('toggle', () => {
+  if (!$('runtimeDetails').open || currentTab !== 'execution' || !displayedSession) return;
+  renderRuntime(displayedSession.meta);
+  if (taskForSession()) void refresh();
 });
 $('nextSessions').addEventListener('click', () => {
   sessionListPage = moreSessions ? sessionListPage + 1 : 1;

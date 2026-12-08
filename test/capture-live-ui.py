@@ -227,6 +227,31 @@ def exercise(page, origin, token, temp, output):
     html = urllib.request.urlopen(origin + '/?token=' + token, timeout=2)
     assert "script-src 'nonce-" in html.headers['Content-Security-Policy']
     html.close()
+    runtime_ready = page.eval("!!document.querySelector('#runtimeDetails')")
+    if runtime_ready:
+        until(lambda: page.eval("document.querySelector('#runtimeSummary').textContent.includes('80.3%')"))
+        assert page.eval("!document.querySelector('#runtimeDetails').open")
+        assert page.eval("document.querySelector('#runtimeSummary').textContent.includes('64.0%')")
+        page.save(output / 'runtime-collapsed-360-light.png')
+        click(page, '#runtimeDetails summary')
+        until(lambda: page.eval("document.querySelector('#runtimeContent').textContent.includes('其中推理150')"))
+        for theme in ('light', 'dark'):
+            for width in (280, 320, 360, 420, 480, 640):
+                page.size(width, theme)
+                fill(page, '#theme', theme, 'change')
+                no_overflow(page)
+                if width in (280, 360, 640):
+                    page.save(output / f'runtime-expanded-{width}-{theme}.png')
+        click(page, '#refreshBtn')
+        assert page.eval("document.querySelector('#runtimeDetails').open")
+        assert not (temp / 'rpc.jsonl').exists(), '模型指标刷新触发了额度 RPC'
+        click(page, '#runtimeDetails summary')
+        for invalid in ('/api/task?id=../invalid&runtime=1', '/api/task?id=' + DECISION_TASK + '&runtime=2'):
+            try:
+                fetch(origin + invalid, {'x-sidecar-token': token})
+                raise AssertionError('非法指标参数 ' + invalid)
+            except urllib.error.HTTPError as error:
+                assert error.code == 400
     click(page, '#tab-messages')
     fill(page, '#messageTask', str(2).zfill(32), 'change')
     until(lambda: page.eval("document.querySelector('#messageResults').textContent.includes('Codex 提问')"))

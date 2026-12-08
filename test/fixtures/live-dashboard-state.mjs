@@ -66,11 +66,11 @@ if (scenario !== 'empty') {
       review: status === 'accepted' ? { accepted: true, evidence: '独立执行验收命令，退出码为 0。', at: now - 800, dispatchId } : null,
     }));
   }
-  const line = (type, payload) => JSON.stringify({ timestamp: iso, type, payload });
+  const line = (type, payload, timestamp = iso) => JSON.stringify({ timestamp, type, payload });
   const lines = [
     line('session_meta', { id: thread, cwd, timestamp: iso }),
     line('turn_context', { model: 'gpt-6.2-sol' }),
-    line('event_msg', { type: 'turn_started' }),
+    line('event_msg', { type: 'turn_started', turn_id: 'fixture-turn', model_context_window: 32000 }),
     line('event_msg', { type: 'item_completed', item: { type: 'UserMessage', content: [
       { text: '核对 CSV 导出的字段和测试报告。\n\n检查样本输出、运行测试并记录结果。' }] } }),
   ];
@@ -82,10 +82,12 @@ if (scenario !== 'empty') {
       { type: 'FileChange', changes: [{ path: 'src/export.mjs', kind: 'update', added: 8, removed: 2 }] };
     lines.push(line('event_msg', { type: 'item_completed', item }));
   }
-  lines.push(line('event_msg', { type: 'token_count', info: { total_token_usage: {
-    total_tokens: 24800, input_tokens: 22314, cached_input_tokens: 17910, output_tokens: 2486,
-  } } }));
-  if (scenario !== 'running' && scenario !== 'mixed') lines.push(line('event_msg', { type: 'turn_complete' }));
+  const total = { total_tokens: 24800, input_tokens: 22314, cached_input_tokens: 17910, output_tokens: 2486,
+    reasoning_output_tokens: 150, cache_write_input_tokens: 0 };
+  lines.push(line('event_msg', { type: 'token_count', info: { total_token_usage: total, last_token_usage: total,
+    model_context_window: 32000 } }));
+  if (scenario !== 'running' && scenario !== 'mixed') lines.push(line('event_msg', { type: 'turn_complete',
+    turn_id: 'fixture-turn', time_to_first_token_ms: 750, duration_ms: 6600 }, new Date(now - 5400).toISOString()));
   await fs.writeFile(path.join(home, 'sessions', 'rollout-' + thread + '.jsonl'), lines.join('\n') + '\n');
 }
 

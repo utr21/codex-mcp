@@ -4,6 +4,7 @@ import path from 'node:path';
 import { checkDirectory } from '../../scripts/session-activity.mjs';
 import { taskBlockers, taskSummary } from '../../scripts/task-lifecycle.mjs';
 import { readTask, redact, TASK_ID, taskHome } from '../../scripts/task-store.mjs';
+import { taskTelemetry } from './task-telemetry.mjs';
 
 const PRIVATE_FIELD = /((?:["']?\b(?:request_key|dispatch_key|worker_token|key_?hash|authorization|api_key|token|(?:[a-z0-9]+_)*csrf_token|(?:[a-z0-9]+_)*ui_token)\b["']?)\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;"}&]+)/gi;
 const HOST_ADDRESS = /(?:\b(?:https?:\/\/)?(?:127\.0\.0\.1|localhost):\d{2,5}\b|\bANTIGRAVITY_LS_ADDRESS\s*=\s*[^\s,;"}]+)/gi;
@@ -179,13 +180,14 @@ function executionAttempts(task) {
   return [...attempts.values()].sort((a, b) => a.lastAt - b.lastAt);
 }
 
-export async function dashboardTask(id) {
+export async function dashboardTask(id, withModel = false) {
   const task = await readTask(id);
   if (!task) return null;
   const { row } = summarize(task);
   return {
     ...row, prompt: screenText(task.options.prompt, 32768), effort: screenText(task.options.effort, 40),
     timeLimitSec: task.options.timeoutSec ?? null,
+    telemetry: await taskTelemetry(task, withModel),
     attempts: executionAttempts(task),
     gates: task.gates.map((gate) => decisionCard(task, gate)),
     events: task.events.map((item) => activityItem(item, row.last_error, row.dispatch_id)),
