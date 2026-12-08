@@ -1,6 +1,6 @@
 # Codex MCP 插件
 
-当前开发版本为 **v1.9.0-beta.1**。[下载 v1.8.0 正式版](https://github.com/utr21/codex-mcp/releases/tag/v1.8.0)
+当前正式版本为 **v1.9.0**。[下载正式版](https://github.com/utr21/codex-mcp/releases/tag/v1.9.0)
 
 Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Codex CLI。你在 Antigravity 中通过 `/codex` 提出需求，Antigravity 整理任务和验收条件，Codex 在项目里排查问题、修改代码并运行测试。任务完成后，Antigravity 根据回执审阅结果。
 

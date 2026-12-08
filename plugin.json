@@ -2,7 +2,7 @@
   "name": "codex-mcp",
   "displayName": "Codex MCP",
   "description": "Codex delegation for Antigravity with persistent tasks, two-way messaging, decision gates, and Codex Live.",
-  "version": "1.9.0-beta.1",
+  "version": "1.9.0",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/codex",
