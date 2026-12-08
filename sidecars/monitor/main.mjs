@@ -4,11 +4,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { readCodexQuota } from './quota.mjs';
-import { listRecentSessions, findSessionById } from './session-parser.mjs';
+import { listRecentSessions, findSessionById, readSessionHistory } from './session-parser.mjs';
 import { taskSummary } from '../../scripts/task-lifecycle.mjs';
 import { resolveDecision } from '../../scripts/task-gates.mjs';
-import { listTaskRecords, TaskError } from '../../scripts/task-store.mjs';
+import { listTaskRecords, readTask, TASK_ID, TaskError } from '../../scripts/task-store.mjs';
+import { THREAD_ID } from '../../scripts/session-activity.mjs';
+import { readMcpPresence } from '../../scripts/mcp-presence.mjs';
 import { startTaskWake } from './task-wake.mjs';
+import { dashboardPage, dashboardTask, invalidateDashboardTask, readDashboard, screenText } from './dashboard-data.mjs';
 
 const port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.CODEX_LIVE_PORT);
 const token = Buffer.from(process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '');
@@ -47,6 +50,23 @@ function json(res, status, body, headers) {
   respond(res, status, 'application/json', JSON.stringify(body), headers);
 }
 
+function conditioned(req, res, data, revision = JSON.stringify(data)) {
+  const etag = '"' + createHash('sha256').update(revision).digest('base64url') + '"';
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { ...BASE_HEADERS, ETag: etag });
+    return res.end();
+  }
+  return json(res, 200, data, { ETag: etag });
+}
+
+function displayStep(step) {
+  return { ...step, title: screenText(step.title, 512), detail: screenText(step.detail),
+    ...(step.command !== undefined && { command: screenText(step.command, 32768) }),
+    ...(step.output !== undefined && { output: screenText(step.output, 262144) }),
+    ...(step.files && { files: step.files.map((file) => ({ ...file, path: screenText(file.path, 512), kind: screenText(file.kind, 30) })) }),
+  };
+}
+
 function readAttention() {
   if (!attention || Date.now() >= attentionExpires) {
     attentionExpires = Date.now() + 4_000;
@@ -82,11 +102,23 @@ async function userDecision(req, res) {
   }
   try {
     const data = JSON.parse(body);
-    if (!data || Object.keys(data).some((key) => !['task_id', 'gate_id', 'decision', 'option', 'note'].includes(key))) {
+    if (!data || Object.keys(data).some((key) => !['task_id', 'gate_id', 'decision', 'option', 'option_index', 'note'].includes(key))) {
       return json(res, 400, { error: '无效决策参数。' });
+    }
+    if (data.option_index !== undefined) {
+      if (data.option !== undefined || !Number.isInteger(data.option_index) || data.option_index < 0) {
+        return json(res, 400, { error: '无效决策选项。' });
+      }
+      const task = await readTask(data.task_id);
+      const decision = task?.gates.find((gate) => gate.id === data.gate_id);
+      if (typeof decision?.options?.[data.option_index] !== 'string') {
+        return json(res, 409, { error: '决策或选项已失效。' });
+      }
+      data.option = decision.options[data.option_index];
     }
     const gate = await resolveDecision(data.task_id, USER, data);
     attentionExpires = 0;
+    invalidateDashboardTask(data.task_id);
     return json(res, 200, { gate });
   } catch (error) {
     if (error instanceof TaskError || error instanceof SyntaxError || error.code === 'ENOENT') {
@@ -100,9 +132,11 @@ async function start() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Set a valid ANTIGRAVITY_SIDECAR_WEB_PORT or CODEX_LIVE_PORT.');
   }
-  const [indexHtml, preload, manifest] = await Promise.all([
+  const [indexHtml, preload, manifest, style, dashboardScript] = await Promise.all([
     fs.readFile(new URL('index.html', import.meta.url), 'utf8'), readPreload(),
     fs.readFile(new URL('../../plugin.json', import.meta.url), 'utf8').then(JSON.parse),
+    fs.readFile(new URL('dashboard.css', import.meta.url), 'utf8'),
+    fs.readFile(new URL('dashboard.js', import.meta.url), 'utf8'),
   ]);
 
   async function handle(req, res) {
@@ -116,6 +150,8 @@ async function start() {
     if (req.method === 'GET' && url.pathname === '/preload.js') {
       return respond(res, 200, 'application/javascript', preload);
     }
+    if (req.method === 'GET' && url.pathname === '/dashboard.css') return respond(res, 200, 'text/css', style);
+    if (req.method === 'GET' && url.pathname === '/dashboard.js') return respond(res, 200, 'application/javascript', dashboardScript);
     if (!isAuthorized(req, url)) return json(res, 401, { error: 'unauthorized' });
     if (req.method === 'POST' && url.pathname === '/api/task-gate') return userDecision(req, res);
     if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' }, { Allow: 'GET' });
@@ -124,10 +160,10 @@ async function start() {
       const script = '<script nonce="' + nonce + '"';
       const page = indexHtml
         .replace('<script src="/preload.js">', script + ' src="/preload.js">')
-        .replace('<script>', script + '>');
+        .replace('<script src="/dashboard.js">', script + ' src="/dashboard.js">');
       return respond(res, 200, 'text/html', page, {
         'Content-Security-Policy': "default-src 'none'; script-src 'nonce-" + nonce +
-          "'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+          "'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
       });
     }
     if (url.pathname === '/api/sessions') {
@@ -137,15 +173,57 @@ async function start() {
     if (url.pathname === '/api/quota') {
       return json(res, 200, await readCodexQuota(manifest.version, { force: url.searchParams.get('refresh') === '1' }));
     }
+    if (url.pathname === '/api/dashboard') {
+      const params = dashboardPage(url.searchParams);
+      if (!params) return json(res, 400, { error: '无效的任务筛选或分页。' });
+      const [dashboard, mcp] = await Promise.all([readDashboard(params), readMcpPresence()]);
+      return conditioned(req, res, { version: manifest.version, mcp, ...dashboard });
+    }
+    if (url.pathname === '/api/task') {
+      const id = url.searchParams.get('id');
+      if (!TASK_ID.test(id || '')) return json(res, 400, { error: '无效任务 ID。' });
+      const data = await dashboardTask(id);
+      return data ? conditioned(req, res, data) : json(res, 404, { error: '任务不存在。' });
+    }
+    if (url.pathname === '/api/session-list') {
+      const page = Number(url.searchParams.get('page') || 1);
+      if (!Number.isInteger(page) || page < 1 || page > 100000) return json(res, 400, { error: '无效会话页码。' });
+      const sessions = await listRecentSessions({ limit: 21, offset: (page - 1) * 20, paged: true });
+      return conditioned(req, res, { sessions: sessions.slice(0, 20)
+        .map((session) => ({ ...session, promptPreview: screenText(session.promptPreview, 180) })), more: sessions.length > 20 });
+    }
+    if (url.pathname === '/api/session-history') {
+      const id = url.searchParams.get('id');
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+      const kind = url.searchParams.get('kind') || 'all';
+      const before = Number(url.searchParams.get('before') || Number.MAX_SAFE_INTEGER);
+      const step = Number(url.searchParams.get('step') || 0);
+      if (!THREAD_ID.test(id || '') || q.length > 160 || !Number.isSafeInteger(before) || before < 1 ||
+          !Number.isSafeInteger(step) || step < 0 ||
+          !['all', 'commentary', 'command', 'file', 'error', 'final', 'tool', 'key', 'command_tools'].includes(kind)) {
+        return json(res, 400, { error: '无效日志查询参数。' });
+      }
+      const controller = new AbortController();
+      const onClose = () => controller.abort();
+      res.once('close', onClose);
+      try {
+        const data = await readSessionHistory(id, { before, q, kind, step, signal: controller.signal });
+        if (!data) return json(res, 404, { error: '会话或日志条目不存在。' });
+        return json(res, 200, step ? displayStep(data) : { ...data, steps: data.steps.map(displayStep) });
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        return;
+      } finally {
+        res.removeListener('close', onClose);
+      }
+    }
     if (url.pathname === '/api/session') {
       const data = await findSessionById(url.searchParams.get('id'));
       if (!data) return json(res, 404, { error: 'session not found' });
-      const etag = '"' + createHash('sha256').update(data.meta.id + ':' + data.revision).digest('base64url') + '"';
-      if (req.headers['if-none-match'] === etag) {
-        res.writeHead(304, { ...BASE_HEADERS, ETag: etag });
-        return res.end();
-      }
-      return json(res, 200, data, { ETag: etag });
+      const { meta } = data;
+      return conditioned(req, res, { ...data, meta: { ...meta, cwd: screenText(meta.cwd), model: screenText(meta.model),
+        promptPreview: screenText(meta.promptPreview), promptFull: screenText(meta.promptFull) },
+      steps: data.steps.map(displayStep) }, meta.id + ':' + data.revision);
     }
     return json(res, 404, { error: 'not found' });
   }

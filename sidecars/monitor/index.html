@@ -1,761 +1,105 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Codex Live</title>
+  <link rel="stylesheet" href="/dashboard.css">
   <script src="/preload.js"></script>
-  <style>
-    :root {
-      color-scheme: light dark;
-      --background: #f4f1ea;
-      --foreground: #282720;
-      background: var(--background);
-      color: var(--foreground);
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --background: #0f1117;
-        --foreground: #e5e7eb;
-      }
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: var(--background);
-      color: var(--foreground);
-    }
-    .monitor {
-      padding: 12px;
-      font: 12.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-    }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 10px;
-    }
-    .title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .dot {
-      width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0;
-      background: #6b7280;
-    }
-    .dot.running {
-      background: #22c55e;
-      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
-      animation: pulse 1.6s infinite;
-    }
-    .dot.completed { background: #38bdf8; }
-    .dot.aborted { background: #f59e0b; }
-    .dot.unknown { background: #fbbf24; }
-    @keyframes pulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.55; transform: scale(0.92); }
-    }
-    h1 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; }
-    .controls { display: flex; align-items: center; gap: 6px; }
-    button, select {
-      background: var(--card, rgba(127,127,127,0.12));
-      color: inherit;
-      border: 1px solid var(--border, rgba(127,127,127,0.28));
-      border-radius: 7px;
-      padding: 4px 8px;
-      font: inherit;
-      cursor: pointer;
-    }
-    button:hover { filter: brightness(1.12); }
-    select { width: 100%; margin-bottom: 8px; text-overflow: ellipsis; }
-    .meta-card {
-      border: 1px solid var(--border, rgba(127,127,127,0.24));
-      background: var(--card, rgba(127,127,127,0.07));
-      border-radius: 10px;
-      padding: 10px 12px;
-      margin-bottom: 10px;
-    }
-    .meta-prompt {
-      font-weight: 600;
-      margin-bottom: 4px;
-      word-break: break-word;
-    }
-    .meta-prompt-details {
-      margin: 0 0 8px;
-    }
-    .meta-prompt-details pre {
-      max-height: 280px;
-    }
-    .meta-grid {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px 12px;
-      font-size: 11.5px;
-      opacity: 0.85;
-    }
-    .quota-card {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 114px), 1fr));
-      gap: 5px 12px;
-      font-size: 11.5px;
-    }
-    .quota-actions { display: flex; justify-content: flex-end; margin-bottom: 6px; }
-    .quota-actions button:disabled { opacity: 0.65; cursor: wait; }
-    .quota-window {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      min-width: 0;
-    }
-    .quota-value { font-variant-numeric: tabular-nums; font-weight: 600; }
-    .quota-reset, .quota-status { opacity: 0.76; }
-    .quota-status { grid-column: 1 / -1; }
-    .quota-paused {
-      grid-column: 1 / -1;
-      padding: 6px 8px;
-      border-radius: 7px;
-      border: 1px solid rgba(245, 158, 11, 0.45);
-      background: rgba(245, 158, 11, 0.14);
-      font-weight: 600;
-      line-height: 1.45;
-    }
-    .meta-path {
-      margin-top: 5px;
-      font-size: 11px;
-      opacity: 0.7;
-      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      word-break: break-all;
-    }
-    .task-line { margin-top: 6px; overflow-wrap: anywhere; }
-    .task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 5px; }
-    .task-actions select { width: auto; max-width: 100%; margin: 0; }
-    .filters {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 8px;
-      flex-wrap: wrap;
-    }
-    .filter-group {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-    .chip {
-      font-size: 11.5px;
-      padding: 3px 9px;
-      border-radius: 999px;
-      opacity: 0.78;
-    }
-    .chip.active {
-      background: var(--primary, #38bdf8);
-      color: var(--primary-foreground, #090d16);
-      border-color: transparent;
-      opacity: 1;
-      font-weight: 600;
-    }
-    .order-btn {
-      font-size: 11.5px;
-      padding: 3px 9px;
-      border-radius: 999px;
-    }
-    .timeline {
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-    }
-    .step {
-      border: 1px solid var(--border, rgba(127,127,127,0.22));
-      background: var(--card, rgba(127,127,127,0.05));
-      border-radius: 8px;
-      padding: 8px 10px;
-    }
-    .step.running {
-      border-left: 3px solid #22c55e;
-      background: rgba(34, 197, 94, 0.08);
-    }
-    .step.commentary { border-left: 3px solid #38bdf8; }
-    .step.final { border-left: 3px solid #22c55e; }
-    .step.file { border-left: 3px solid #a78bfa; }
-    .step.command { border-left: 3px solid #f59e0b; }
-    .step.tool { border-left: 3px solid #60a5fa; }
-    .step.search { border-left: 3px solid #ec4899; }
-    .step.reasoning {
-      border-left: 3px solid rgba(148,163,184,0.5);
-      padding: 5px 10px;
-      opacity: 0.78;
-    }
-    .step-head {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 3px;
-    }
-    .badge {
-      font-size: 11px;
-      font-weight: 600;
-      padding: 1px 6px;
-      border-radius: 5px;
-      background: rgba(127,127,127,0.16);
-      white-space: nowrap;
-    }
-    .time {
-      font-size: 11px;
-      opacity: 0.65;
-      font-family: ui-monospace, Consolas, monospace;
-      white-space: nowrap;
-    }
-    .step-title {
-      word-break: break-word;
-      white-space: pre-wrap;
-    }
-    details { margin-top: 5px; }
-    summary {
-      cursor: pointer;
-      font-size: 11.5px;
-      opacity: 0.75;
-      user-select: none;
-    }
-    pre {
-      margin: 6px 0 0;
-      padding: 8px;
-      border-radius: 6px;
-      background: rgba(0,0,0,0.22);
-      font: 11.5px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
-      white-space: pre-wrap;
-      word-break: break-word;
-      max-height: 260px;
-      overflow: auto;
-    }
-    .empty {
-      text-align: center;
-      padding: 28px 12px;
-      opacity: 0.7;
-    }
-  </style>
 </head>
 <body>
-  <main class="monitor">
-    <div class="header">
-      <div class="title-wrap">
-        <span id="statusDot" class="dot"></span>
-        <h1>Codex Live 步骤监控</h1>
-      </div>
-      <div class="controls">
-        <button id="copyIdBtn" title="复制当前会话 thread_id">复制 ID</button>
-        <button id="refreshBtn" title="立即刷新">刷新</button>
+  <header class="shell">
+    <div class="toolbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">›_</span><h1>Codex Live</h1><span id="version" class="version"></span></div>
+      <div class="toolbar-actions">
+        <label class="sr-only" for="theme">主题</label>
+        <select id="theme" aria-label="主题">
+          <option value="auto">自动主题</option><option value="light">浅色</option><option value="dark">深色</option>
+        </select>
+        <button id="refreshBtn" title="刷新界面和本机缓存" type="button">刷新</button>
       </div>
     </div>
-
-    <section class="meta-card" aria-label="Codex 订阅额度">
-      <div class="quota-actions"><button id="queryQuotaBtn" type="button">查询额度</button></div>
-      <div id="quotaBox" class="quota-card" aria-live="polite">
-        <span class="quota-status">正在读取 Codex 额度…</span>
-      </div>
+    <div class="sessionbar">
+      <label class="sr-only" for="sessionSelect">当前查看的会话</label>
+      <select id="sessionSelect" aria-label="当前查看的会话"><option value="">暂无会话</option></select>
+      <button id="nextSessions" type="button" title="查看更多历史会话" disabled>更多</button>
+      <button id="copyIdBtn" type="button" disabled>复制 ID</button>
+    </div>
+    <section class="quota" aria-label="订阅额度">
+      <div class="row quota-header"><h2>订阅额度</h2><span id="quotaInfo" class="muted quota-info" aria-live="polite"></span><button id="queryQuotaBtn" type="button">查询额度</button></div>
+      <div id="quotaBox" class="quota-body"><span class="muted">读取本机额度记录…</span></div>
     </section>
-    <section id="taskBox" class="meta-card" aria-label="协同任务" hidden></section>
-    <select id="sessionSelect"></select>
-    <div id="metaBox" class="meta-card"></div>
-
-    <div class="filters">
-      <div class="filter-group">
-        <button class="chip active" data-filter="all">全部步骤</button>
-        <button class="chip" data-filter="key">播报 / 文件 / 结论</button>
-        <button class="chip" data-filter="command">仅命令与工具</button>
+    <nav class="tabs" role="tablist" aria-label="Codex Live">
+      <button type="button" role="tab" id="tab-execution" aria-controls="execution" aria-selected="true" data-tab="execution">执行</button>
+      <button type="button" role="tab" id="tab-tasks" aria-controls="tasks" aria-selected="false" tabindex="-1" data-tab="tasks">任务</button>
+      <button type="button" role="tab" id="tab-messages" aria-controls="messages" aria-selected="false" tabindex="-1" data-tab="messages">消息</button>
+      <button type="button" role="tab" id="tab-decisions" aria-controls="decisions" aria-selected="false" tabindex="-1" data-tab="decisions">决策 <span id="decisionBadge" class="count" hidden></span></button>
+    </nav>
+  </header>
+  <main id="content" class="content">
+    <section id="execution" class="panel" role="tabpanel" aria-labelledby="tab-execution">
+      <div id="metaBox" class="execution-summary"><div class="empty">等待会话数据</div></div>
+      <section aria-label="执行日志" class="timeline-section">
+        <div class="section-heading"><h2>执行日志</h2><button type="button" id="orderBtn" title="日志顺序">最新在后</button></div>
+        <div class="timeline-tools">
+          <div id="logFilters" class="filters" role="group" aria-label="日志分类">
+            <button type="button" aria-pressed="true" data-kind="all">全部</button>
+            <button type="button" aria-pressed="false" data-kind="commentary">进度</button>
+            <button type="button" aria-pressed="false" data-kind="command">命令</button>
+            <button type="button" aria-pressed="false" data-kind="file">文件</button>
+            <button type="button" aria-pressed="false" data-kind="error">错误</button>
+            <button type="button" aria-pressed="false" data-kind="command_tools">命令/工具</button>
+            <button type="button" aria-pressed="false" data-kind="key">关键</button>
+          </div>
+          <label class="sr-only" for="logSearch">搜索会话日志</label>
+          <input type="search" id="logSearch" placeholder="搜索当前会话日志" maxlength="160" autocomplete="off">
+        </div>
+        <div id="logNotice" class="muted info" role="status" hidden></div>
+        <div id="historyStart" class="history-slot"><button type="button" id="historyMore" hidden>加载较早记录</button></div>
+        <div id="timeline" class="timeline"></div>
+        <div id="historyEnd" class="history-slot"></div>
+      </section>
+      <div class="follow"><button type="button" id="followBtn" hidden>回到最新</button></div>
+    </section>
+    <section id="tasks" class="panel" role="tabpanel" aria-labelledby="tab-tasks" hidden>
+      <div id="taskTotals" class="totals" aria-label="任务总览"></div>
+      <div class="panel-tools">
+        <label class="sr-only" for="taskSearch">搜索任务</label>
+        <input type="search" id="taskSearch" placeholder="搜索任务名称、日期或 ID" maxlength="160" autocomplete="off">
+        <label class="sr-only" for="taskFilter">筛选任务状态</label>
+        <select id="taskFilter"><option value="">全部状态</option></select>
       </div>
-      <button id="orderBtn" class="order-btn" title="切换步骤排序方式">最新在前 ↓</button>
-    </div>
-
-    <div id="timeline" class="timeline"></div>
+      <div id="taskResults" class="record-list"></div>
+      <div class="pagination"><button type="button" id="prevTasks">上一页</button><span id="taskPageInfo" class="muted"></span><button type="button" id="nextTasks">下一页</button></div>
+    </section>
+    <section id="messages" class="panel" role="tabpanel" aria-labelledby="tab-messages" hidden>
+      <div class="panel-tools">
+        <label class="sr-only" for="messageTask">消息所属任务</label>
+        <select id="messageTask"><option value="">选择任务</option></select>
+        <label class="sr-only" for="messageFilter">消息分类</label>
+        <select id="messageFilter"><option value="all">全部记录</option><option value="user">待用户处理</option>
+          <option value="agy">待 AGY 处理</option><option value="process">过程通知</option><option value="history">历史记录</option></select>
+      </div>
+      <div id="messageActions" class="message-actions"></div>
+      <div id="messageResults" class="record-list"></div>
+    </section>
+    <section id="decisions" class="panel" role="tabpanel" aria-labelledby="tab-decisions" hidden>
+      <div class="section-heading"><h2 id="decisionTitle">待用户审批</h2><span id="decisionSummary" class="muted"></span></div>
+      <div id="decisionResults" class="record-list"></div>
+      <div class="panel-tools">
+        <label class="sr-only" for="decisionTask">查看任务的决策记录</label>
+        <select id="decisionTask"><option value="">查看任务决策记录</option></select>
+      </div>
+      <div id="decisionHistory" class="record-list"></div>
+    </section>
   </main>
-
-  <script>
-    const token = new URLSearchParams(location.search).get('token') || '';
-    const sel = document.getElementById('sessionSelect');
-    const metaBox = document.getElementById('metaBox');
-    const statusDot = document.getElementById('statusDot');
-    const quotaBox = document.getElementById('quotaBox');
-    const queryQuotaBtn = document.getElementById('queryQuotaBtn');
-    const taskBox = document.getElementById('taskBox');
-    const timeline = document.getElementById('timeline');
-    const openStepIds = new Set();
-    const statusLabel = { running: '运行中', completed: '已完成', aborted: '已中止', idle: '空闲', unknown: '状态待确认' };
-    const taskLabels = {
-      queued: '待派发', starting: '启动中', running: '执行中', quota_paused: '额度暂停',
-      waiting_decision: '等待决策', waiting_input: '等待回复', waiting_retry: '可核查恢复', unknown: '进程待确认',
-      recovering: '恢复中', awaiting_review: '等待验收', accepted: '验收通过', rejected: '验收失败',
-      failed: '执行失败', cancelled: '已取消',
-    };
-    const kindLabel = {
-      running: '⏳ 正在执行', pending: '⏱ 等待确认', commentary: '💬 阶段播报', final: '🏁 最终回复',
-      command: '💻 终端命令', file: '📝 文件变更', tool: '🔧 工具调用', search: '🔎 搜索', reasoning: '💭 思考',
-    };
-
-    let selectedId = null;
-    let userPinned = false;
-    let currentFilter = 'all';
-    let reverseOrder = true;
-    let lastOptionsKey = '';
-    let lastRenderKey = '';
-    let lastMetaPromptKey = '';
-    let promptExpanded = false;
-    let promptBoxEl = null;
-    let metaStatsEl = null;
-    let displayedDetail = null;
-    let detailEtag = null;
-    let fresh = 0;
-    let timer;
-    let controller;
-    let delay = 1500;
-    let quotaLoading = false;
-    let attentionKey = '';
-    let decisionSubmitting = false;
-
-    function node(tag, className, text) {
-      const item = document.createElement(tag);
-      if (className) item.className = className;
-      if (text !== undefined) item.textContent = text;
-      return item;
-    }
-
-    function fmtTime(iso) {
-      const d = iso ? new Date(iso) : null;
-      return !d || Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('zh-CN', { hour12: false });
-    }
-
-    function fmtDuration(sec) {
-      if (!Number.isFinite(sec) || sec <= 0) return '0s';
-      const m = Math.floor(sec / 60);
-      const s = sec % 60;
-      return m > 0 ? m + '分' + s + '秒' : s + '秒';
-    }
-
-    function fmtNum(n) {
-      if (!Number.isFinite(n)) return '-';
-      return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
-    }
-
-    async function apiGet(url, signal, etag) {
-      const headers = { 'x-sidecar-token': token };
-      if (etag) headers['If-None-Match'] = etag;
-      const res = await fetch(url, { headers, signal });
-      if (res.status === 304) return null;
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return { value: await res.json(), etag: res.headers.get('ETag') };
-    }
-
-    function renderAttention(attention) {
-      if (decisionSubmitting) return;
-      const key = JSON.stringify(attention || {});
-      if (attentionKey === key) return;
-      attentionKey = key;
-      taskBox.hidden = !attention;
-      taskBox.replaceChildren();
-      if (!attention) return;
-      if (attention.unavailable) {
-        taskBox.append(node('div', '', '任务状态暂不可用'));
-        return;
-      }
-      taskBox.append(node('strong', '', '协同任务 · ' + attention.pending + ' 条待处理事件'));
-      for (const task of attention.tasks) {
-        const row = node('div', 'task-line');
-        row.append(node('span', '', (taskLabels[task.status] || '待核查') + ' · 尝试 ' + task.attempt +
-          ' · 决策 ' + task.pending_decisions + ' · 消息 ' + task.pending_messages +
-          (task.quota_paused && task.status !== 'quota_paused' ? ' · 额度暂停' : '') +
-          (task.cancellation_requested && task.status !== 'cancelled' ? ' · 取消处理中' : '')));
-        row.append(node('div', 'meta-path', task.task_id));
-        if (task.last_error) row.append(node('div', '', task.last_error));
-        if (task.pending_events || ['waiting_retry', 'waiting_decision', 'waiting_input', 'unknown',
-          'awaiting_review', 'rejected'].includes(task.status)) {
-          const button = node('button', '', '复制处理指令');
-          button.type = 'button';
-          button.addEventListener('click', async () => {
-            try {
-              await navigator.clipboard.writeText('/codex 检查协同任务 ' + task.task_id + ' 的待处理事件与回执，按当前状态处理。');
-              button.textContent = '已复制';
-            } catch {
-              button.textContent = '在原 AGY 会话输入任务 ID';
-            }
-          });
-          row.append(button);
-        }
-        taskBox.append(row);
-      }
-      for (const gate of attention.gates) {
-        const card = node('div', 'task-line');
-        card.append(node('strong', '', gate.question));
-        for (const line of [gate.type, gate.context, gate.evidence, gate.impact]) {
-          if (line) card.append(node('div', '', line));
-        }
-        const controls = node('div', 'task-actions');
-        const select = node('select');
-        select.setAttribute('aria-label', '决策选项');
-        const placeholder = node('option', '', '选择方案');
-        placeholder.value = '';
-        select.append(placeholder);
-        for (const value of gate.options) {
-          const option = node('option', '', value);
-          option.value = value;
-          select.append(option);
-        }
-        if (gate.options.length) controls.append(select);
-        if (gate.recommended) card.append(node('div', '', '建议 ' + gate.recommended));
-        const approve = node('button', '', '批准');
-        const reject = node('button', '', '拒绝');
-        const status = node('span');
-        approve.type = reject.type = 'button';
-        for (const [button, decision] of [[approve, 'approve'], [reject, 'reject']]) {
-          button.addEventListener('click', async () => {
-            if (decisionSubmitting) return;
-            if (decision === 'approve' && gate.options.length && !select.value) {
-              status.textContent = '请先选择方案';
-              return;
-            }
-            decisionSubmitting = true;
-            approve.disabled = reject.disabled = true;
-            try {
-              const result = await fetch('/api/task-gate', {
-                method: 'POST', headers: { 'Content-Type': 'application/json', 'x-sidecar-token': token },
-                body: JSON.stringify({ task_id: gate.task_id, gate_id: gate.gate_id, decision,
-                  option: decision === 'approve' && select.value ? select.value : undefined }),
-                signal: AbortSignal.timeout(8000),
-              });
-              const data = await result.json();
-              if (!result.ok) throw new Error(data.error || '决策提交失败');
-              status.textContent = '决定已记录';
-              attentionKey = '';
-              void refresh();
-            } catch (error) {
-              status.textContent = error.message;
-              approve.disabled = reject.disabled = false;
-            } finally {
-              decisionSubmitting = false;
-            }
-          });
-        }
-        controls.append(approve, reject, status);
-        card.append(controls);
-        taskBox.append(card);
-      }
-    }
-
-    function quotaLabel(minutes, index) {
-      if (minutes === 300) return '5 小时';
-      if (minutes === 10080) return '每周';
-      if (minutes >= 60 && minutes % 60 === 0) return minutes / 60 + ' 小时';
-      if (minutes) return minutes + ' 分钟';
-      return index === 0 ? '主要额度' : '次要额度';
-    }
-
-    function renderQuota(quota, queried = false) {
-      const { windows = [], status, gate } = quota || {};
-      const elements = [];
-      if (gate?.paused) {
-        const resetText = gate.resetsAt
-          ? new Date(gate.resetsAt * 1000).toLocaleString('zh-CN', {
-              month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-            })
-          : '';
-        const waitText = gate.waitingCount > 0 ? '（当前 ' + gate.waitingCount + ' 个对话等待中）' : '';
-        elements.push(node(
-          'div',
-          'quota-paused',
-          '⏸️ ' + (gate.reason || 'Codex 额度已耗尽') + waitText + '。' +
-            (resetText ? '预计 ' + resetText + ' 重置。' : '') + '额度恢复后请点击「查询额度」。',
-        ));
-      }
-      if (!windows.length) {
-        const text = status === 'unqueried' ? '点击「查询额度」获取当前用量'
-          : status === 'empty' ? '当前账户没有返回订阅额度窗口' : '额度查询失败，请稍后重试';
-        elements.push(node('span', 'quota-status', text));
-        quotaBox.replaceChildren(...elements);
-        return;
-      }
-      for (let i = 0; i < windows.length; i++) {
-        const quotaWindow = windows[i];
-        const entry = node('div', 'quota-window');
-        entry.append(node('span', 'quota-value', quotaLabel(quotaWindow.minutes, i) + ' 剩余 ' + quotaWindow.remainingPercent + '%'));
-        const reset = new Date(quotaWindow.resetsAt * 1000);
-        if (quotaWindow.resetsAt && Number.isFinite(reset.getTime())) {
-          entry.append(node('span', 'quota-reset', reset.toLocaleString('zh-CN', {
-            month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-          }) + ' 重置'));
-        }
-        elements.push(entry);
-      }
-      if (quota.checkedAt) {
-        elements.push(node('span', 'quota-status', '上次查询 ' + fmtTime(quota.checkedAt) +
-          (status === 'stale' ? '（本次查询失败）' : '')));
-      }
-      if (queried && status === 'ok' && gate?.manual && !gate.paused && gate.waitingCount > 0) {
-        elements.push(node('span', 'quota-status', '额度充足，等待中的后台任务将续跑'));
-      }
-      quotaBox.replaceChildren(...elements);
-    }
-
-    async function refreshQuota(force = false) {
-      if (quotaLoading || document.hidden) return;
-      quotaLoading = true;
-      queryQuotaBtn.disabled = true;
-      if (force) queryQuotaBtn.textContent = '查询中…';
-      try {
-        const endpoint = force ? '/api/quota?refresh=1' : '/api/quota';
-        const response = await apiGet(endpoint, AbortSignal.timeout(24_000));
-        renderQuota(response.value, force);
-      } catch {
-        renderQuota({ status: 'unavailable' });
-      } finally {
-        quotaLoading = false;
-        queryQuotaBtn.disabled = false;
-        queryQuotaBtn.textContent = '查询额度';
-      }
-    }
-
-    function setMessage(message) {
-      lastMetaPromptKey = '';
-      promptBoxEl = null;
-      metaStatsEl = null;
-      metaBox.replaceChildren(node('div', 'empty', message));
-    }
-
-    function renderMeta(detail) {
-      const meta = detail.meta;
-      statusDot.className = 'dot ' + (Object.hasOwn(statusLabel, meta.status) ? meta.status : 'unknown');
-      const usage = meta.usage || {};
-      const tokenText = usage.total_tokens
-        ? 'Token ' + fmtNum(usage.total_tokens) + '（缓存 ' + fmtNum(usage.cached_input_tokens || 0) +
-          ' / 输出 ' + fmtNum(usage.output_tokens || 0) + '）'
-        : 'Token 统计等待中';
-      const elapsed = meta.status === 'running'
-        ? Math.max(meta.durationSec, Math.round((Date.now() - Date.parse(meta.turnStartedAt)) / 1000))
-        : meta.durationSec;
-      const grid = node('div', 'meta-grid');
-      const count = meta.counts || {};
-      for (const text of [
-        '状态：' + (statusLabel[meta.status] || '状态待确认'),
-        '模型：' + (meta.model || '-'),
-        '耗时：' + fmtDuration(elapsed),
-        '步骤：' + detail.totalSteps + '（播报 ' + (count.commentary || 0) + ' / 命令 ' +
-          (count.command || 0) + ' / 文件 ' + (count.file || 0) + '）',
-        tokenText,
-      ]) grid.append(node('span', '', text));
-
-      const promptFull = typeof meta.promptFull === 'string' ? meta.promptFull.trim() : '';
-      const promptPreview = meta.promptPreview || '(未提取到任务标题)';
-      const promptKey = meta.id + '|' + promptPreview + '|' + promptFull.length;
-      if (promptKey !== lastMetaPromptKey || !promptBoxEl || !metaStatsEl || !promptBoxEl.isConnected) {
-        lastMetaPromptKey = promptKey;
-        promptBoxEl = node('div');
-        promptBoxEl.append(node('div', 'meta-prompt', promptPreview));
-        if (promptFull && (promptFull.length > promptPreview.length || promptPreview.endsWith('…'))) {
-          const details = node('details', 'meta-prompt-details');
-          details.open = promptExpanded;
-          const summary = node('summary', '', promptExpanded ? '收起完整任务单' : '展开完整任务单');
-          details.append(summary, node('pre', '', promptFull));
-          details.addEventListener('toggle', () => {
-            if (!details.isConnected) return;
-            promptExpanded = details.open;
-            summary.textContent = promptExpanded ? '收起完整任务单' : '展开完整任务单';
-          });
-          promptBoxEl.append(details);
-        }
-        metaStatsEl = node('div');
-        metaBox.replaceChildren(promptBoxEl, metaStatsEl);
-      }
-
-      metaStatsEl.replaceChildren(
-        grid,
-        node('div', 'meta-path', '目录：' + (meta.cwd || '-') + ' | ID：' + meta.id),
-      );
-    }
-
-    function renderTimeline(steps) {
-      const filtered = steps.filter((s) => {
-        if (currentFilter === 'key') return ['commentary', 'file', 'final'].includes(s.kind);
-        if (currentFilter === 'command') return ['command', 'tool', 'search', 'running', 'pending'].includes(s.kind);
-        return true;
-      });
-      if (!filtered.length) {
-        timeline.replaceChildren(node('div', 'empty', '当前筛选条件下暂无步骤记录'));
-        return;
-      }
-      const ordered = reverseOrder ? filtered.slice().reverse() : filtered;
-      const atBottom = !reverseOrder && (window.innerHeight + window.scrollY) >= (document.body.offsetHeight - 60);
-      const fragment = document.createDocumentFragment();
-      const visibleStepIds = new Set(steps.map((s) => String(s.idx)));
-      for (const id of openStepIds) {
-        if (!visibleStepIds.has(id)) openStepIds.delete(id);
-      }
-      for (const s of ordered) {
-        const kind = Object.hasOwn(kindLabel, s.kind) ? s.kind : 'tool';
-        const card = node('div', 'step ' + kind);
-        const head = node('div', 'step-head');
-        const badges = node('span');
-        badges.append(node('span', 'badge', '#' + s.idx + ' ' + kindLabel[kind]));
-        if (Number.isInteger(s.exitCode)) badges.append(node('span', 'badge', 'exit ' + s.exitCode));
-        head.append(badges, node('span', 'time', fmtTime(s.ts)));
-        card.append(head);
-        if (kind === 'commentary' || kind === 'final') {
-          card.append(node('div', 'step-title', s.detail || s.title));
-        } else {
-          card.append(node('div', 'step-title', s.title));
-          if (s.detail?.trim() && s.detail.trim() !== s.title?.trim()) {
-            const id = String(s.idx);
-            const detail = node('details');
-            detail.open = openStepIds.has(id);
-            detail.append(node('summary', '', '展开详情'), node('pre', '', s.detail));
-            detail.addEventListener('toggle', () => {
-              if (!detail.isConnected) return;
-              if (detail.open) openStepIds.add(id);
-              else openStepIds.delete(id);
-            });
-            card.append(detail);
-          }
-        }
-        fragment.append(card);
-      }
-      timeline.replaceChildren(fragment);
-      if (atBottom) window.scrollTo(0, document.body.scrollHeight);
-    }
-
-    function setSelected(id) {
-      if (id === selectedId) return;
-      selectedId = id;
-      displayedDetail = null;
-      detailEtag = null;
-      lastRenderKey = '';
-      lastMetaPromptKey = '';
-      promptExpanded = false;
-      openStepIds.clear();
-      statusDot.className = 'dot';
-      timeline.replaceChildren();
-      setMessage('读取会话…');
-    }
-
-    function renderOptions(sessions) {
-      const key = JSON.stringify(sessions.map((s) => [s.id, s.status, s.updatedAt, s.promptPreview]));
-      const hasSelection = [...sel.options].some((o) => o.value === selectedId);
-      if (key !== lastOptionsKey && (document.activeElement !== sel || !hasSelection)) {
-        lastOptionsKey = key;
-        sel.replaceChildren(...sessions.map((s) => {
-          const mark = s.status === 'running' ? '🟢 ' : (s.status === 'completed' ? '✅ ' : '⚪ ');
-          const option = node('option', '', mark + '[' + fmtTime(s.updatedAt) + '] ' + (s.promptPreview || s.id.slice(0, 12)));
-          option.value = s.id;
-          return option;
-        }));
-      }
-      if (sel.value !== selectedId && [...sel.options].some((o) => o.value === selectedId)) {
-        sel.value = selectedId;
-      }
-    }
-
-    function renderDetail(detail) {
-      renderMeta(detail);
-      const key = [detail.meta.id, detail.revision, currentFilter, reverseOrder].join('|');
-      if (key !== lastRenderKey) {
-        lastRenderKey = key;
-        renderTimeline(detail.steps || []);
-      }
-    }
-
-    async function refresh() {
-      clearTimeout(timer);
-      controller?.abort();
-      const seq = ++fresh;
-      controller = new AbortController();
-      const { signal } = controller;
-      try {
-        const list = await apiGet('/api/sessions', signal);
-        if (seq !== fresh) return;
-        renderAttention(list.value.attention);
-        const sessions = list.value.sessions || [];
-        delay = sessions.some((s) => s.status === 'running') ? 1500 : 4000;
-        if (!sessions.length) {
-          setSelected(null);
-          sel.replaceChildren(node('option', '', '暂无 Codex 会话记录'));
-          lastOptionsKey = '';
-          statusDot.className = 'dot idle';
-          setMessage('尚未检测到 Codex 会话文件');
-          timeline.replaceChildren();
-          return;
-        }
-
-        const selectionExists = sessions.some((s) => s.id === selectedId);
-        if (!selectionExists) userPinned = false;
-        if (!selectionExists || (!userPinned && document.activeElement !== sel)) {
-          setSelected((sessions.find((s) => s.status === 'running') || sessions[0]).id);
-        }
-        renderOptions(sessions);
-        const requested = selectedId;
-        const response = await apiGet('/api/session?id=' + encodeURIComponent(requested), signal, detailEtag);
-        if (seq !== fresh || requested !== selectedId) return;
-        if (response?.value?.meta) {
-          displayedDetail = response.value;
-          detailEtag = response.etag;
-        }
-        if (displayedDetail) renderDetail(displayedDetail);
-      } catch (error) {
-        if (seq === fresh && !signal.aborted) {
-          delay = 6000;
-          statusDot.className = 'dot unknown';
-          setMessage('刷新失败：' + error.message);
-          timeline.replaceChildren();
-          lastRenderKey = '';
-        }
-      } finally {
-        if (seq === fresh && !document.hidden) timer = setTimeout(refresh, delay);
-      }
-    }
-
-    sel.addEventListener('change', (event) => {
-      if (!event.target.value) return;
-      userPinned = true;
-      setSelected(event.target.value);
-      void refresh();
-    });
-    document.getElementById('refreshBtn').addEventListener('click', () => {
-      void refresh();
-      void refreshQuota();
-    });
-    queryQuotaBtn.addEventListener('click', () => void refreshQuota(true));
-    document.getElementById('orderBtn').addEventListener('click', () => {
-      reverseOrder = !reverseOrder;
-      document.getElementById('orderBtn').textContent = reverseOrder ? '最新在前 ↓' : '最早在前 ↑';
-      if (displayedDetail) renderDetail(displayedDetail);
-    });
-    document.getElementById('copyIdBtn').addEventListener('click', async () => {
-      if (!selectedId) return;
-      const btn = document.getElementById('copyIdBtn');
-      try {
-        await navigator.clipboard.writeText(selectedId);
-        btn.textContent = '已复制';
-      } catch {
-        btn.textContent = '复制失败';
-      }
-      setTimeout(() => { btn.textContent = '复制 ID'; }, 1200);
-    });
-    for (const chip of document.querySelectorAll('.chip')) {
-      chip.addEventListener('click', () => {
-        for (const item of document.querySelectorAll('.chip')) item.classList.remove('active');
-        chip.classList.add('active');
-        currentFilter = chip.dataset.filter;
-        if (displayedDetail) renderDetail(displayedDetail);
-      });
-    }
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        clearTimeout(timer);
-        fresh++;
-        controller?.abort();
-      } else {
-        void refresh();
-        void refreshQuota();
-      }
-    });
-    if (!document.hidden) {
-      void refresh();
-      void refreshQuota();
-    }
-  </script>
+  <footer class="statusbar">
+    <span id="connection" class="sidecar" role="status"><i></i><span>正在连接</span></span>
+    <span id="mcpStatus" class="muted" title="MCP 初始化状态">MCP 待确认</span>
+    <span id="lastUpdated" class="updated muted"></span>
+  </footer>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/dashboard.js"></script>
 </body>
 </html>

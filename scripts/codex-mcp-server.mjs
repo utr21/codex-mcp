@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
+import { announceMcpInitialization } from './mcp-presence.mjs';
 import {
   ArgumentError, DEFAULT_SANDBOX, EFFORTS, MAX_MCP_TIMEOUT_SEC, SANDBOXES, executeCodex,
   formatReceipt, loginStatus, normalizeThreadId, prepareTask, resolveCodexBinary, validateCwd,
@@ -237,6 +238,7 @@ async function dispatch(msg, receivedAt) {
         catch (error) { return makeError(id, -32602, error.message); }
       }
       protocol = SUPPORTED_PROTOCOLS.has(params?.protocolVersion) ? params.protocolVersion : LATEST_PROTOCOL;
+      if (!workerMode) announceMcpInitialization(SERVER_INFO.version);
       return makeResult(id, { protocolVersion: protocol, capabilities: { tools: {} }, serverInfo: SERVER_INFO });
     case 'ping':
       return makeResult(id, {});

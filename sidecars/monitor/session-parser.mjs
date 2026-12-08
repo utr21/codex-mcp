@@ -334,14 +334,15 @@ async function summarize(entry, record) {
   };
 }
 
-export async function listRecentSessions({ limit = 15 } = {}) {
+export async function listRecentSessions({ limit = 15, offset = 0, paged = false } = {}) {
   const [index, activity] = await Promise.all([getIndex(), currentActivity()]);
   const rank = (e) => Math.max(e.mtimeMs, e.ctimeMs, e.observedAt,
     headers.get(e.file)?.meta.lastEventAt || 0, parseCache.get(e.file)?.meta.lastEventAt || 0,
     activity.get(e.id)?.startedAt || 0);
-  const compare = (a, b) => rank(b) - rank(a);
-  const candidates = [...index.values()].sort(compare).slice(0, limit * 2);
+  const compare = (a, b) => rank(b) - rank(a) || a.id.localeCompare(b.id);
+  const candidates = [...index.values()].sort(compare).slice(offset, offset + (paged ? limit : limit * 2));
   const results = await mapConcurrent(candidates, 4, (entry) => summarize(entry, activity.get(entry.id)));
+  if (paged) return results.filter(Boolean);
   return results.filter(Boolean).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
 }
 
@@ -355,9 +356,14 @@ function beginParse(entry) {
   };
 }
 
-function rememberStep(state, kind, ts, title, detail = '', exitCode) {
-  const step = { idx: ++state.totalSteps, kind, ts, title: clipText(title, 512), detail: clipText(detail, 4096) };
+function rememberStep(state, kind, ts, title, detail = '', exitCode, fields = {}) {
+  const { fullOutput, fullCommand, ...visible } = fields;
+  const step = { idx: ++state.totalSteps, kind, ts, title: clipText(title, 512), detail: clipText(detail, 4096), ...visible };
   if (Number.isInteger(exitCode)) step.exitCode = exitCode;
+  if (state.onStep) {
+    state.onStep(step, { fullOutput, fullCommand });
+    return;
+  }
   const bytes = Buffer.byteLength(JSON.stringify(step));
   state.stepBytes += bytes;
   state.steps.push({ step, bytes });
@@ -389,16 +395,18 @@ function addMessage(state, ts, content, final) {
 
 function addFileChanges(state, ts, changes) {
   const entries = Array.isArray(changes)
-    ? changes.slice(0, 40).map((c) => [c?.path, c?.kind || c?.type])
-    : Object.entries(changes || {}).slice(0, 40).map(([file, info]) => [file, info?.type]);
-  const lines = entries.map(([file, kind]) => {
-    if (typeof file !== 'string' || !file) return '';
+    ? changes.slice(0, 40).map((c) => [c?.path, c])
+    : Object.entries(changes || {}).slice(0, 40);
+  const files = entries.filter(([file]) => typeof file === 'string' && file).map(([file, info]) => {
     const relative = state.meta.cwd ? path.relative(state.meta.cwd, file) : '';
     const inside = relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-    return '[' + (short(kind, 30) || 'update') + '] ' + clipText(inside ? relative : file, 512);
-  }).filter(Boolean);
+    return { path: clipText(inside ? relative : file, 512), kind: short(info?.kind || info?.type, 30) || 'update',
+      ...(Number.isInteger(info?.added) && { added: info.added }),
+      ...(Number.isInteger(info?.removed) && { removed: info.removed }) };
+  });
+  const lines = files.map((file) => '[' + file.kind + '] ' + file.path);
   state.counts.file++;
-  rememberStep(state, 'file', ts, short(lines.join(', ')) || '修改工作区文件', lines.join('\n'));
+  rememberStep(state, 'file', ts, short(lines.join(', ')) || '修改工作区文件', lines.join('\n'), undefined, { files });
 }
 
 function addCompleted(state, ts, item) {
@@ -419,11 +427,15 @@ function addCompleted(state, ts, item) {
     addMessage(state, ts, item.content, item.phase === 'final' || item.phase === 'final_answer');
   } else if (item.type === 'CommandExecution') {
     flushReasoning(state);
-    const command = clipText(normalizeCommand(item.command), 2048);
-    const output = typeof item.aggregated_output === 'string' ? clipText(item.aggregated_output, 1200) : '';
+    const fullCommand = normalizeCommand(item.command);
+    const fullOutput = typeof item.aggregated_output === 'string' ? item.aggregated_output : '';
+    const command = clipText(fullCommand, 2048);
+    const output = clipText(fullOutput, 1200);
     state.counts.command++;
     rememberStep(state, 'command', ts, short(command) || '执行终端命令',
-      command + (output ? '\n\n--- 输出预览 ---\n' + output : ''), item.exit_code ?? item.exitCode);
+      command + (output ? '\n\n--- 输出预览 ---\n' + output : ''), item.exit_code ?? item.exitCode,
+      { command, output, fullCommand, fullOutput, hasMore: fullOutput.length > output.length || fullCommand.length > command.length,
+        ...(Number.isFinite(item.duration_ms) && { durationMs: item.duration_ms }) });
   } else if (item.type === 'FileChange') {
     flushReasoning(state);
     addFileChanges(state, ts, item.changes);
@@ -453,6 +465,10 @@ function parseEvent(state, event) {
       if (p.type === 'task_started' || p.type === 'turn_started') state.lastFinal = '';
     } else if (p.type === 'item_completed') {
       addCompleted(state, ts, p.item);
+    } else if (p.type === 'error' || p.type === 'stream_error') {
+      flushReasoning(state);
+      const message = typeof p.message === 'string' ? p.message : '';
+      rememberStep(state, 'error', ts, short(message) || '执行错误', message);
     }
   } else if (event.type === 'response_item') {
     if (p.type === 'message' && p.role === 'assistant' && p.phase === 'final_answer') {
@@ -615,15 +631,73 @@ export async function parseSessionFile(filePath, { maxSteps = MAX_STEPS } = {}) 
   }
 }
 
-export async function findSessionById(sessionId) {
+async function sessionEntry(sessionId) {
   if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256) return null;
   const needle = sessionId.toLowerCase();
   const index = await getIndex();
   for (const entry of index.values()) {
     const known = headers.get(entry.file)?.meta.id || parseCache.get(entry.file)?.meta.id || entry.id;
     if (known.toLowerCase() === needle || entry.id.toLowerCase() === needle) {
-      return parseSessionFile(entry.file);
+      return entry;
     }
   }
   return null;
+}
+
+export async function findSessionById(sessionId) {
+  const entry = await sessionEntry(sessionId);
+  return entry ? parseSessionFile(entry.file) : null;
+}
+
+// History is read from the original session file, with bounded results and a stable step cursor.
+export async function readSessionHistory(sessionId, { before, q = '', kind = 'all', step, signal } = {}) {
+  const entry = await sessionEntry(sessionId);
+  if (!entry) return null;
+  const state = beginParse(entry);
+  const selected = [];
+  let total = 0;
+  let content = null;
+  state.onStep = (row, full) => {
+    if (step) {
+      if (row.idx === step) {
+        const limit = 262144;
+        const output = full.fullOutput ?? row.output ?? '';
+        const command = full.fullCommand ?? row.command ?? '';
+        content = { ...row, output: output.slice(0, limit), command: command.slice(0, 32768),
+          truncated: output.length > limit || command.length > 32768 };
+      }
+      return;
+    }
+    if (row.idx >= before || !matchesStep(row, kind)) return;
+    if (q && ![row.title, row.detail, full.fullOutput, full.fullCommand].some((value) => value?.toLowerCase().includes(q))) return;
+    total++;
+    selected.push(row);
+    if (selected.length > 60) selected.shift();
+  };
+  const file = await fsp.open(entry.file, 'r');
+  try {
+    const buffer = Buffer.alloc(READ_CHUNK_BYTES);
+    for (let offset = 0; offset < entry.size && !content && state.totalSteps < before - 1;) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, entry.size - offset), offset);
+      if (!bytesRead) break;
+      consume(state, buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+      if (offset === entry.size && state.spanBytes && !state.longLine) {
+        const event = parseLine(Buffer.concat(state.lastSpan, state.spanBytes));
+        if (event) parseEvent(state, event);
+      }
+    }
+    return step ? content : { steps: selected, before: total > selected.length ? selected[0].idx : null };
+  } finally {
+    await file.close();
+  }
+}
+
+function matchesStep(step, kind) {
+  if (kind === 'all') return true;
+  if (kind === 'error') return step.kind === 'error' || Number.isInteger(step.exitCode) && step.exitCode !== 0;
+  if (kind === 'key') return ['commentary', 'file', 'final'].includes(step.kind);
+  if (kind === 'command_tools') return ['command', 'tool', 'search'].includes(step.kind);
+  return step.kind === kind;
 }
