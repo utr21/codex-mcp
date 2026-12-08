@@ -1,0 +1,67 @@
+---
+name: codex
+description: >-
+  Dispatch exploration, analysis, coding and self-testing to OpenAI Codex.
+  Use Antigravity for a short task brief and final audit. Long tasks use the
+  streaming background runner and Codex Live. Short calls may use MCP.
+---
+
+# `/codex` 协作流程
+
+把目录、目标、修改范围和验收条件交给 Codex。Antigravity（AGY）负责简明派单和终审。由 Codex 自行探索、实现、分析和验证。
+
+## 立项与权限
+
+- 用户已给出模式或思考档位时直接沿用，缺少的选项合并在一次 `ask_question` 中。裸 `/codex` 先索要任务目标与目录。
+- **标准闭环**先给十行以内的任务单，等用户确认再派发。**全自动闭环**直接派发并终审。
+- 模型默认 `gpt-6.2-sol`，思考档位默认 `max`。可选 `xhigh` 和 `ultra`。`ultra` 可使用模型的自动任务委派。
+- 默认使用完全访问 `danger-full-access`。用户要求只读审查、禁止修改或限制为只读时，显式传 `read-only`。用户限定仅写当前工作区时，显式传 `workspace-write`。
+- 用户已给定目录且无需核对 Git 基线时直接立项。代码修改按需用一次 `git status --short` 检查工作区。目录扫描、源码和大文件读取交给 Codex。
+- 省略事前 `codex_status` 和插件源码探测。MCP 通道按需读取所调用工具的一份宿主缓存 schema。
+
+## 通道 A · 后台流式运行器
+
+代码开发、数据分析、`max` / `ultra` 或预计超过两分钟的任务走此通道。
+
+1. 以 UTF-8 保存十行以内的任务单，使用独立的临时文件名。Windows PowerShell 5.1 可以用 `Set-Content -LiteralPath $codexPromptFile -Encoding UTF8`。完成后清理本次创建的任务单。
+2. 一次 `run_command` 启动运行器，设置 `WaitMsBeforeAsync: 500`，使用普通可结束的任务（`IsDaemon: false`）。以下示例使用默认的完全访问，按用户的权限要求替换 `$codexSandbox`。用单引号填写字面路径，路径中的 `'` 写成 `''`。
+
+   ```powershell
+   $codexRunner = Join-Path $env:USERPROFILE '.gemini\config\plugins\codex-mcp\scripts\codex-runner.mjs'
+   $codexCwd = 'D:\资料\$项目目录'
+   $codexPromptFile = 'C:\临时任务单\codex-唯一文件名.md'
+   $codexSandbox = 'danger-full-access'
+   & node $codexRunner --mode run --cwd $codexCwd --sandbox $codexSandbox --model 'gpt-6.2-sol' --effort 'max' --timeout 1800 --prompt-file $codexPromptFile
+   ```
+
+3. 返回简短派单状态，等待宿主的后台任务完成通知。省略短 `NotificationTimeoutSeconds`，禁止用周期性唤醒或 `manage_task status` 循环盯日志。实时进度由用户在后台任务日志或 Codex Live 查看。
+4. 返工用原 `thread_id`、原权限与新的精简缺陷单。等前一轮退出后再派发。
+
+   ```powershell
+   $codexThreadId = '<上一轮回执的 thread_id>'
+   $codexPromptFile = 'C:\临时任务单\codex-唯一缺陷单.md'
+   & node $codexRunner --mode reply --thread-id $codexThreadId --cwd $codexCwd --sandbox $codexSandbox --model 'gpt-6.2-sol' --effort 'max' --timeout 1800 --prompt-file $codexPromptFile
+   ```
+
+只审查未提交改动时，也可以用 `--mode review --uncommitted --sandbox read-only`，同时传 `--cwd`、模型和档位。此用法无需任务单。
+
+## 通道 B · 短任务 MCP
+
+仅用于预计两分钟内完成的短任务。Antigravity 的 MCP 单次调用默认等待 180 秒。本插件的前台执行时限为 10–160 秒，默认 160 秒，包含 CLI 发现与启动。
+
+按宿主懒加载流程使用 `call_mcp_tool`。本插件服务的宿主名称为 `codex-mcp_codex`。从该服务的工具列表选择 `codex_run`、`codex_reply` 或 `codex_review`，按工具的缓存 schema 填写 `Arguments`。
+
+- `codex_run` 传 `prompt`，`codex_reply` 另需 `thread_id`。`codex_review` 需要 Git 仓库 `cwd`，目标可选 `uncommitted`、`base` 或 `commit`。
+- 权限用 `sandbox`，思考档位用 `reasoning_effort`，并可明确传 `model: "gpt-6.2-sol"` 和 `timeout_sec: 160`。未传 `sandbox` 时服务采用 `danger-full-access`。只读、工作区权限以及沿用限制权限的续跑都应显式传 `sandbox`。
+- 维护者更新工具字段后，在 Antigravity 的 MCP 管理入口重启该服务，使其重新生成缓存 schema。升级后以宿主实际加载的 `codex_reply.sandbox` 为准。
+
+## 执行、终审与返工
+
+任务单明确目录、目标、允许和禁止的修改范围、权限与验收条件。要求 Codex 自行调研并完成验证，关键阶段用一两句中文播报，结束后交付精简结果、验证命令和待确认风险。
+
+记录回执中的 `thread_id`、退出状态和已有的 Token 统计。失败时保留 `thread_id`，按错误摘要续跑原会话。已有进行中的同线程请求时等待其退出。
+
+- **纯分析**通常直接用 Codex 的摘要交付，仅对可疑数值或路径做一次点状核查。
+- **开发或实验**用一次轻量命令看 Git 状态和 diff 概要，针对有疑问的产物或验证结果抽查。由 Codex 修复不通过项，最多三轮后交用户决策。
+
+交付写明执行配置、`thread_id`、核心结果和验证状态。
