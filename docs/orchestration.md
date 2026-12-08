@@ -2,7 +2,7 @@
 
 ## 配置与升级
 
-v1.8.0 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。Windows 上已用 Antigravity 2.38.0 完成实机闭环验收。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。
+v1.9.0-beta.1 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。 [Codex Live 使用说明](codex-live.md)
 
 1. 等正在运行的插件任务结束。将旧插件目录备份到 Antigravity 的插件搜索目录之外。
 2. 解压版本包，使 `plugin.json`、`mcp_config.json`、`scripts/`、`sidecars/` 和 `skills/` 位于同一个 `codex-mcp` 插件根目录。
