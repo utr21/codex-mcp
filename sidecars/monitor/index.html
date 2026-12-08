@@ -307,7 +307,6 @@
     let timer;
     let controller;
     let delay = 1500;
-    let quotaTimer;
     let quotaLoading = false;
     let attentionKey = '';
     let decisionSubmitting = false;
@@ -448,24 +447,26 @@
       return index === 0 ? '主要额度' : '次要额度';
     }
 
-    function renderQuota(quota) {
+    function renderQuota(quota, queried = false) {
       const { windows = [], status, gate } = quota || {};
       const elements = [];
       if (gate?.paused) {
         const resetText = gate.resetsAt
           ? new Date(gate.resetsAt * 1000).toLocaleString('zh-CN', {
               month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-            }) + ' 重置后自动恢复'
-          : '自动定时检测恢复';
+            })
+          : '';
         const waitText = gate.waitingCount > 0 ? '（当前 ' + gate.waitingCount + ' 个对话等待中）' : '';
         elements.push(node(
           'div',
           'quota-paused',
-          '⏸️ ' + (gate.reason || 'Codex 额度已耗尽') + '，插件任务暂停' + waitText + '，预计 ' + resetText,
+          '⏸️ ' + (gate.reason || 'Codex 额度已耗尽') + waitText + '。' +
+            (resetText ? '预计 ' + resetText + ' 重置。' : '') + '额度恢复后请点击「查询额度」。',
         ));
       }
       if (!windows.length) {
-        const text = status === 'empty' ? '当前账户没有返回订阅额度窗口' : 'Codex 订阅额度暂不可用';
+        const text = status === 'unqueried' ? '点击「查询额度」获取当前用量'
+          : status === 'empty' ? '当前账户没有返回订阅额度窗口' : '额度查询失败，请稍后重试';
         elements.push(node('span', 'quota-status', text));
         quotaBox.replaceChildren(...elements);
         return;
@@ -482,14 +483,17 @@
         }
         elements.push(entry);
       }
-      if (status === 'stale') {
-        elements.push(node('span', 'quota-status', '上次查询 ' + fmtTime(quota.checkedAt) + '（暂未更新）'));
+      if (quota.checkedAt) {
+        elements.push(node('span', 'quota-status', '上次查询 ' + fmtTime(quota.checkedAt) +
+          (status === 'stale' ? '（本次查询失败）' : '')));
+      }
+      if (queried && status === 'ok' && gate?.manual && !gate.paused && gate.waitingCount > 0) {
+        elements.push(node('span', 'quota-status', '额度充足，等待中的后台任务将续跑'));
       }
       quotaBox.replaceChildren(...elements);
     }
 
     async function refreshQuota(force = false) {
-      clearTimeout(quotaTimer);
       if (quotaLoading || document.hidden) return;
       quotaLoading = true;
       queryQuotaBtn.disabled = true;
@@ -497,14 +501,13 @@
       try {
         const endpoint = force ? '/api/quota?refresh=1' : '/api/quota';
         const response = await apiGet(endpoint, AbortSignal.timeout(24_000));
-        renderQuota(response.value);
+        renderQuota(response.value, force);
       } catch {
         renderQuota({ status: 'unavailable' });
       } finally {
         quotaLoading = false;
         queryQuotaBtn.disabled = false;
         queryQuotaBtn.textContent = '查询额度';
-        if (!document.hidden) quotaTimer = setTimeout(refreshQuota, 60_000);
       }
     }
 
@@ -742,7 +745,6 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         clearTimeout(timer);
-        clearTimeout(quotaTimer);
         fresh++;
         controller?.abort();
       } else {

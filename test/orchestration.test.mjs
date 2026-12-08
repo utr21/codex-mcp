@@ -264,6 +264,7 @@ test('工作目录消失时拒绝新派发，同一请求可在恢复目录后�
 
 test('技术决策等待安全边界，解决后遇到额度耗尽仍等待，刷新后恢复原会话', async (t) => {
   const c = await makeCase(t);
+  const ui = await sidecar(t, c.env);
   const task = await c.create('DRAIN_GATE', { timeout_sec: 30 });
   await control(c.client, task, 'start');
   await status(c.client, task, 'waiting_decision');
@@ -274,7 +275,7 @@ test('技术决策等待安全边界，解决后遇到额度耗尽仍等待，�
   const [gate] = await c.client.tool('codex_task_gate', task);
   const choice = { ...task, gate_id: gate.id, decision: 'approve', option: 'A' };
   await fs.writeFile(c.quota, '100');
-  await c.client.raw('codex_status', {});
+  assert.equal((await quotaPanel(ui, true)).gate.paused, true);
   assert.equal((await c.client.tool('codex_task_gate', choice)).status, 'approved');
   assert.equal((await c.client.tool('codex_task_gate', choice)).status, 'approved');
   assert.equal((await c.client.raw('codex_task_gate', { ...choice, option: 'B' })).isError, true);
@@ -282,7 +283,7 @@ test('技术决策等待安全边界，解决后遇到额度耗尽仍等待，�
   const paused = await status(c.client, task, 'quota_paused');
   assert.equal((await traces(c, 'turn')).length, 1);
   await fs.writeFile(c.quota, '11');
-  await c.client.raw('codex_status', {});
+  assert.equal((await quotaPanel(ui, true)).gate.paused, false);
   const done = await status(c.client, task, 'awaiting_review');
   assert.equal(done.thread_id, before.thread_id);
   evidence('阻塞决策与额度恢复', done, { gate_id: gate.id, quota_dispatch: paused.dispatch_id });
@@ -305,6 +306,13 @@ async function sidecar(t, env) {
   t.after(async () => { child.kill(); await closed; });
   await poll(() => fetch(address + '/healthz').then((r) => r.ok).catch(() => false), Boolean);
   return { address, token };
+}
+
+async function quotaPanel(ui, refresh = false) {
+  const response = await fetch(ui.address + '/api/quota' + (refresh ? '?refresh=1' : ''),
+    { headers: { 'x-sidecar-token': ui.token } });
+  assert.equal(response.status, 200);
+  return response.json();
 }
 
 async function fakeAgentApi(c, exitCode = 0) {
@@ -430,7 +438,7 @@ test('MCP 重启和额度暂停期间保留决策，用户批准后只恢复未�
 
   const coordinator = makeClient(t, c.env);
   await coordinator.request('initialize', { protocolVersion: '2025-11-25' });
-  await coordinator.raw('codex_status', {});
+  assert.equal((await quotaPanel(ui, true)).gate.paused, true);
   const [gate] = await coordinator.tool('codex_task_gate', approved);
   const [invalidated] = await coordinator.tool('codex_task_gate', cancelled);
   assert.equal(gate.status, 'pending');
@@ -451,7 +459,13 @@ test('MCP 重启和额度暂停期间保留决策，用户批准后只恢复未�
     ...cancelled, gate_id: invalidated.id, decision: 'approve', option: 'A',
   })).isError, true);
   await fs.writeFile(c.quota, '8');
-  await coordinator.raw('codex_status', {});
+  await fs.writeFile(path.join(c.env.CODEX_HOME, 'auth.json'), 'fixture switched login');
+  const cached = await coordinator.tool('codex_status', {});
+  assert.equal(cached.quota.status, 'unqueried');
+  assert.equal((await quotaPanel(ui)).status, 'unqueried');
+  assert.equal((await coordinator.tool('codex_task_status', approved)).status, 'quota_paused');
+  assert.equal((await traces(c, 'quota')).length, 1);
+  assert.equal((await quotaPanel(ui, true)).gate.paused, false);
   const done = await status(coordinator, approved, 'awaiting_review');
   assert.equal(done.thread_id, before.thread_id);
   assert.equal(done.dispatch_id, held.dispatch_id);
@@ -569,12 +583,14 @@ test('决策等待中 Runner 失联，清理遗留进程后能按原决策和检
 
 test('额度仍暂停时的取消不会因额度恢复重新派发', async (t) => {
   const c = await makeCase(t, 100);
+  const ui = await sidecar(t, c.env);
+  await quotaPanel(ui, true);
   const task = await c.create('不应启动模型');
   await control(c.client, task, 'start');
   await status(c.client, task, 'quota_paused');
   await control(c.client, task, 'cancel');
   await fs.writeFile(c.quota, '9');
-  await c.client.raw('codex_status', {});
+  await quotaPanel(ui, true);
   const done = await status(c.client, task, 'cancelled');
   assert.equal((await traces(c, 'turn')).length, 0);
   evidence('取消与额度恢复竞态', done);
@@ -582,15 +598,26 @@ test('额度仍暂停时的取消不会因额度恢复重新派发', async (t) =
 
 test('运行中额度暂停冻结时限，已有外部动作时先要求核查', { timeout: 95_000 }, async (t) => {
   const c = await makeCase(t);
+  const ui = await sidecar(t, c.env);
   const task = await c.create('QUOTA_DURING_TURN', { timeout_sec: 30 });
   await control(c.client, task, 'start');
   const pause = await status(c.client, task, 'quota_paused');
   const pauseStarted = Date.now();
+  assert.equal((await quotaPanel(ui)).gate.paused, true);
+  assert.equal((await c.client.tool('codex_status', {})).quotaGate.paused, true);
+  assert.equal((await traces(c, 'quota')).length, 0);
+  const short = await c.client.raw('codex_run', { cwd: c.cwd, prompt: '不应启动短任务' });
+  assert.equal(short.isError, true);
+  assert.match(short.content[0].text, /查询额度/);
+  await fs.writeFile(c.quota, 'unavailable');
+  assert.equal((await quotaPanel(ui, true)).status, 'empty');
+  assert.equal((await quotaPanel(ui)).gate.paused, true);
+  await fs.writeFile(c.quota, '7');
   await delay(31_000);
   assert.equal((await c.client.tool('codex_task_status', task)).status, 'quota_paused');
   assert.equal((await traces(c, 'turn')).length, 1);
-  await fs.writeFile(c.quota, '7');
-  await c.client.raw('codex_status', {});
+  assert.equal((await traces(c, 'quota')).length, 1);
+  assert.equal((await quotaPanel(ui, true)).gate.paused, false);
   const resumed = await status(c.client, task, 'awaiting_review');
   assert.equal(resumed.thread_id, pause.thread_id);
   assert.equal(resumed.dispatch_id, pause.dispatch_id);
@@ -602,7 +629,7 @@ test('运行中额度暂停冻结时限，已有外部动作时先要求核查',
   assert.equal(held.checkpoint, 'check_effects');
   assert.equal(held.receipt.cliExitCode, 75);
   await fs.writeFile(c.quota, '12');
-  await c.client.raw('codex_status', {});
+  await quotaPanel(ui, true);
   assert.equal((await c.client.raw('codex_task_control', {
     ...external, operation: 'resume', operation_id: randomUUID(),
   })).isError, true);

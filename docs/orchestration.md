@@ -2,11 +2,11 @@
 
 ## 配置与升级
 
-v1.8.0-beta.3 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。Windows 此前实测的 Codex CLI 为 `0.174.0-alpha.17`。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。
+v1.8.0-beta.4 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。Windows 此前实测的 Codex CLI 为 `0.174.0-alpha.17`。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。
 
 1. 等正在运行的插件任务结束。将旧插件目录备份到 Antigravity 的插件搜索目录之外。
 2. 解压版本包，使 `plugin.json`、`mcp_config.json`、`scripts/`、`sidecars/` 和 `skills/` 位于同一个 `codex-mcp` 插件根目录。
-3. 重新加载插件里的 MCP 服务和 Codex Live。运行 `codex_status` 核对 CLI 与额度，通过 MCP `initialize` 返回的 `serverInfo.version` 确认版本。
+3. 重新加载插件里的 MCP 服务和 Codex Live。运行 `codex_status` 核对 CLI 与上次额度结果，通过 MCP `initialize` 返回的 `serverInfo.version` 确认版本。需要实时额度时，点击侧栏的「查询额度」。
 
 任务默认保存在 `$CODEX_HOME/codex-mcp-tasks/`。也可为 AGY 的 MCP、Runner 和侧栏统一设置 `CODEX_MCP_STATE_DIR`。状态目录需要支持原子硬链接，Windows 使用 NTFS 本地目录。任务内容、回执和证据属于该目录，升级时保留。
 
@@ -17,7 +17,7 @@ v1.8.0-beta.3 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI
 1. 调用 `codex_task_create`，传入绝对 `cwd`、精简 `prompt`、由系统生成的随机 UUID v4 `request_key`，以及需要的 `sandbox`、`model`、`reasoning_effort`、`timeout_sec`、`acceptance`。例如任务要求核对报表导出的 CSV 容量，明确 `sandbox` 为 `read-only` 并给出只读检查。
 2. 用返回的 `task_id`、原 `request_key` 和新的随机 UUID v4 `operation_id` 调用 `codex_task_control`，指定 `operation` 为 `start`。工具返回后可在 Codex Live 查看进展。有通信异常时，用同一个 `operation_id` 重试同一请求。
 3. Codex 可调用 `codex_worker_send` 发问，或调用 `codex_worker_gate` 请求决策。阻塞请求先入库，Runner 收束本轮执行后释放资源。AGY 用 `codex_task_inbox` 获取问题，用 `codex_task_send` 提交 `type=answer`，`correlation_id` 填原问题的 `id`。技术决策由 `codex_task_gate` 处理。用户级决策由用户在 Codex Live 选择并批准或拒绝。
-4. 等 `codex_task_status` 显示 `checkpoint=stopped` 并处理所有阻塞项后，用 `codex_task_control` 的 `resume`。异常退出后的 `check_effects` 还需要核对工作区、外部进程和产物，并提交 `evidence`。原进程确认退出后，待回复的问题或决策会保留。额度不足时由 Runner 等待，Codex 恢复同一 `thread_id` 后调用 `codex_worker_inbox` 读取答复。
+4. 等 `codex_task_status` 显示 `checkpoint=stopped` 并处理所有阻塞项后，用 `codex_task_control` 的 `resume`。异常退出后的 `check_effects` 还需要核对工作区、外部进程和产物，并提交 `evidence`。原进程确认退出后，待回复的问题或决策会保留。额度不足时由 Runner 等待手动查询，确认有额度后恢复同一 `thread_id`，Codex 调用 `codex_worker_inbox` 读取答复。
 5. `awaiting_review` 表示已看到 Codex 轮次完成和程序退出、回执已保存。AGY 读取 `receipt`、核查改动和验收证据，再传当前回执的 `dispatch_id` 和 `evidence` 执行 `accept` 或 `reject`。已有失败项的回执需先返工。用 `resume` 和 `brief` 派发本次缺陷单。
 
 用 `codex_task_inbox` 的 `ack_ids` 确认已处理的消息或事件。读取后可以重复确认。原 AGY 聊天可使用侧栏的「复制处理指令」继续，`request_key` 从该聊天创建任务时的工具调用取得。

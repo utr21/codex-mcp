@@ -8,8 +8,8 @@ import {
 import { unobservedAcceptance } from './acceptance-receipt.mjs';
 import { attachTaskRunner } from './task-runtime.mjs';
 import {
-  checkPreFlightQuota, confirmQuotaExhausted, formatQuotaPausedMessage,
-  formatQuotaWindowsSummary, formatResetTime, formatWaitDuration, readQuotaAuth, waitForQuotaRecovery,
+  confirmQuotaExhausted, formatQuotaPausedMessage,
+  formatQuotaWindowsSummary, formatWaitDuration, readQuotaAuth, readQuotaGate, waitForQuotaRecovery,
 } from './quota-guard.mjs';
 
 const MAX_QUOTA_PAUSES = 10;
@@ -222,16 +222,11 @@ async function main() {
       await managed?.quotaPause(initialGate);
       const waited = await waitForQuotaRecovery({
         signal: controller.signal,
-        binary,
+        pausedGate: initialGate,
         waiterMeta: { mode: currentOpts.mode, cwd: currentOpts.cwd, threadId: currentOpts.threadId || '' },
         onPauseStart: (gate) => {
-          const g = gate || initialGate;
-          logStep('⏸️', (g?.reason || '正在确认当前 Codex 登录的额度') + '，预计恢复时间: ' +
-            formatResetTime(g?.resetsAt) + '（当前等待对话数: ' + (g?.waitingCount || 1) + '）');
-        },
-        onHeartbeat: (gate, elapsedMs) => {
-          logStep('⏳', '仍在静默等待 Codex 额度恢复（已等待 ' + formatWaitDuration(elapsedMs) +
-            '，预计恢复: ' + formatResetTime(gate?.resetsAt) + '，等待对话数: ' + (gate?.waitingCount || 1) + '）');
+          logStep('⏸️', (gate.reason || 'Codex 额度已耗尽') + '，请在 Codex Live 点击「查询额度」' +
+            '（等待任务数 ' + gate.waitingCount + '）');
         },
         onRecovered: ({ quota, waitedMs }) => {
           logStep('▶️', 'Codex 额度已恢复（' + formatQuotaWindowsSummary(quota?.windows) +
@@ -242,16 +237,16 @@ async function main() {
       timer.resume();
     };
 
-    const preflight = await checkPreFlightQuota({ signal: controller.signal, binary });
-    if (preflight.exhausted) {
+    const quotaGate = await readQuotaGate({ includeWaiters: false });
+    if (quotaGate.paused) {
       if (!opts.waitQuota) {
         result = {
           failed: true, code: 75, threadId: opts.threadId,
-          errors: [formatQuotaPausedMessage(preflight.gate)],
+          errors: [formatQuotaPausedMessage(quotaGate)],
           acceptance: unobservedAcceptance(opts.acceptance),
         };
       } else {
-        await waitForRecovery(preflight.gate);
+        await waitForRecovery(quotaGate);
       }
     }
 
@@ -282,7 +277,7 @@ async function main() {
         if (managed && !await managed.afterTurn(result)) break;
         if (!result.failed || interruption || controller.signal.aborted) break;
 
-        const quotaCheck = await confirmQuotaExhausted(result, { signal: controller.signal, binary, auth });
+        const quotaCheck = await confirmQuotaExhausted(result, { signal: controller.signal, auth });
         if (!quotaCheck.exhausted) break;
 
         if (managed && (!result.threadId || managed.hasExternalActions())) {
@@ -295,7 +290,6 @@ async function main() {
           break;
         }
 
-        logStep('⏸️', '执行中途检测到当前 Codex 登录额度耗尽，等待有可用额度后自动续跑…');
         await waitForRecovery(quotaCheck.gate);
 
         if (result.threadId && !opts.ephemeral && opts.mode !== 'review') {

@@ -8,11 +8,7 @@ import { resolveCodexBinary } from './codex-exec.mjs';
 import { activityDir, checkDirectory, codexHome, processAlive } from './session-activity.mjs';
 
 const CLIENT_VERSION = JSON.parse(await fs.readFile(new URL('../plugin.json', import.meta.url), 'utf8')).version;
-const CACHE_MS = 60_000;
-const STALE_MS = 5 * CACHE_MS;
 const REQUEST_MS = 9_000;
-const SHARED_PROBE_COOLDOWN_MS = 45_000;
-const RECOVERY_STATE_CHECK_MS = 5_000;
 const WAITER_NAME = /^waiter-\d+-[0-9a-f-]{36}\.json$/i;
 const GATE_NAME = /^[0-9a-f]{24}\.json$/;
 const MAX_GATE_STALE_MS = 24 * 60 * 60_000;
@@ -38,8 +34,6 @@ const WEAK_QUOTA_PATTERNS = [
   /\bresets?\s+(?:at|in)\b/i,
 ];
 
-let cached;
-let lastGood;
 let loading;
 let lastGatePrune = 0;
 
@@ -78,9 +72,9 @@ export function windowLabel(minutes, index = 0) {
 }
 
 export function formatResetTime(resetsAtSec) {
-  if (!Number.isFinite(resetsAtSec) || resetsAtSec <= 0) return '未知（将自动定时检测）';
+  if (!Number.isFinite(resetsAtSec) || resetsAtSec <= 0) return '未知';
   const d = new Date(resetsAtSec * 1000);
-  if (!Number.isFinite(d.getTime())) return '未知（将自动定时检测）';
+  if (!Number.isFinite(d.getTime())) return '未知';
   return d.toLocaleString('zh-CN', {
     month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   });
@@ -226,57 +220,38 @@ function requestLimits(binary, args, version, signal) {
   });
 }
 
-async function fetchQuota(version, { signal, binary, auth }) {
+async function fetchQuota(version, auth) {
   const observedAt = Date.now();
   try {
-    const resolved = binary || (await resolveCodexBinary()).selected;
+    const resolved = (await resolveCodexBinary()).selected;
     let windows;
     try {
-      windows = await requestLimits(resolved, ['--no-daemon', 'app-server', '--stdio'], version, signal);
+      windows = await requestLimits(resolved, ['--no-daemon', 'app-server', '--stdio'], version);
     } catch (error) {
       if (!error.oldCli) throw error;
-      windows = await requestLimits(resolved, ['app-server'], version, signal);
+      windows = await requestLimits(resolved, ['app-server'], version);
     }
-    const checkedAt = Date.now();
-    const value = { status: windows.length ? 'ok' : 'empty', windows, checkedAt };
-    if ((await readQuotaAuth()).revision === auth.revision) {
-      const gate = await syncGateFromQuota(value, auth, observedAt);
-      const latest = gate?.observedAt > observedAt && gate.windows.length ? quotaFromGate(gate) : value;
-      lastGood = latest.windows.length ? { auth, value: latest } : undefined;
-      return latest;
-    }
-    return value;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (lastGood?.auth.revision === auth.revision && Date.now() - lastGood.value.checkedAt < STALE_MS) {
-      return { ...lastGood.value, status: 'stale' };
-    }
+    if ((await readQuotaAuth()).revision !== auth.revision) return { status: 'unavailable', windows: [] };
+    if (!windows.length) return { status: 'empty', windows };
+    const gate = await syncGateFromQuota({ status: 'ok', windows, checkedAt: Date.now() }, auth, observedAt);
+    return quotaFromGate(gate);
+  } catch {
+    const gate = await readQuotaGate({ auth, includeWaiters: false });
+    if (gate.windows.length) return { ...quotaFromGate(gate), status: 'stale' };
     return { status: 'unavailable', windows: [] };
   }
 }
 
-export async function readCodexQuota(version = CLIENT_VERSION, opts = {}) {
-  const { force = false, signal, binary } = opts;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    signal?.throwIfAborted();
-    const auth = await readQuotaAuth();
-    if (!force && cached?.auth.revision === auth.revision && Date.now() < cached.expires) return cached.value;
-    if (loading?.auth.revision !== auth.revision || (force && !loading.force) ||
-        (loading.signal && loading.signal !== signal)) {
-      const pending = fetchQuota(version, { signal, binary, auth }).then((value) => {
-        // Discard superseded probes instead of restoring their cache on completion.
-        if (loading?.pending === pending) cached = { auth, value, expires: Date.now() + CACHE_MS };
-        return value;
-      }).finally(() => {
-        if (loading?.pending === pending) loading = undefined;
-      });
-      loading = { auth, force, signal, pending };
-    }
-    const value = await loading.pending;
-    signal?.throwIfAborted();
-    if ((await readQuotaAuth()).revision === auth.revision) return value;
+export async function refreshCodexQuota(version = CLIENT_VERSION) {
+  const auth = await readQuotaAuth();
+  if (loading?.auth.revision !== auth.revision) {
+    const pending = fetchQuota(version, auth).finally(() => {
+      if (loading?.pending === pending) loading = undefined;
+    });
+    loading = { auth, pending };
   }
-  return { status: 'unavailable', windows: [] };
+  const value = await loading.pending;
+  return (await readQuotaAuth()).revision === auth.revision ? value : { status: 'unavailable', windows: [] };
 }
 
 export async function countActiveWaiters() {
@@ -328,7 +303,6 @@ async function readGateFile(file) {
     const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
     if (typeof parsed?.paused !== 'boolean') return null;
     const updatedAt = Number(parsed.updatedAt) || stat.mtimeMs;
-    if (Date.now() - updatedAt > MAX_GATE_STALE_MS) return null;
     return {
       paused: parsed.paused,
       reason: typeof parsed.reason === 'string' ? parsed.reason : 'Codex 额度已耗尽',
@@ -336,6 +310,7 @@ async function readGateFile(file) {
       resetsAt: Number.isFinite(parsed.resetsAt) && parsed.resetsAt > 0 ? parsed.resetsAt : null,
       updatedAt,
       observedAt: Number(parsed.observedAt) || updatedAt,
+      manual: parsed.manual === true,
       windows: Array.isArray(parsed.windows) ? parsed.windows : [],
       sourcePid: Number.isSafeInteger(parsed.sourcePid) ? parsed.sourcePid : null,
     };
@@ -422,17 +397,16 @@ async function markQuotaPaused({ reason, resetsAt = null, windows = [], auth, ob
 }
 
 async function syncGateFromQuota(quota, auth, observedAt) {
-  if (quota.status !== 'ok' || !quota.windows.length) return;
   const analysis = analyzeQuotaWindows(quota.windows);
   if (analysis.exhausted) {
     return markQuotaPaused({
       reason: analysis.reason, resetsAt: analysis.resetsAt, windows: quota.windows, auth, observedAt,
-    }).catch(() => {});
+    });
   }
   const gate = await writeQuotaGate(auth, {
     paused: false, reason: '', resetsAt: null, updatedAt: quota.checkedAt || Date.now(),
-    observedAt, windows: quota.windows, sourcePid: process.pid,
-  }).catch(() => {});
+    observedAt, windows: quota.windows, manual: true, sourcePid: process.pid,
+  });
   // Already-running 1.7.1 processes still read the old shared file.
   if (gate && !gate.paused && (await readQuotaAuth()).revision === auth.revision) {
     await fs.rm(legacyGateFilePath(), { force: true }).catch(() => {});
@@ -440,85 +414,36 @@ async function syncGateFromQuota(quota, auth, observedAt) {
   return gate;
 }
 
-export async function confirmQuotaExhausted(result, { version = CLIENT_VERSION, signal, binary, probeFn, auth } = {}) {
+export async function confirmQuotaExhausted(result, { signal, auth } = {}) {
   const textHit = detectQuotaErrorInResult(result);
   if (!textHit.matched) return { exhausted: false, gate: null, quota: null };
   auth ??= await readQuotaAuth();
-  const probe = probeFn || ((opts) => readCodexQuota(version, opts));
   if ((await readQuotaAuth()).revision !== auth.revision) return { exhausted: false, gate: null, quota: null };
-  const quota = await probe({ force: true, signal, binary }).catch(() => ({ status: 'unavailable', windows: [] }));
   signal?.throwIfAborted();
-  if ((await readQuotaAuth()).revision !== auth.revision) return { exhausted: false, gate: null, quota };
-  if (quota.status === 'ok' && quota.windows.length) {
-    const analysis = analyzeQuotaWindows(quota.windows);
-    if (analysis.exhausted) {
-      const gate = await markQuotaPaused({
-        reason: analysis.reason,
-        resetsAt: analysis.resetsAt,
-        windows: quota.windows,
-        auth,
-      });
-      return { exhausted: true, gate, quota };
-    }
-    if (!textHit.strong) return { exhausted: false, gate: null, quota };
+  if (!textHit.strong) {
+    const gate = await readQuotaGate({ includeWaiters: false, auth });
+    return { exhausted: gate.paused, gate: gate.paused ? gate : null };
   }
-  if (!textHit.strong) return { exhausted: false, gate: null, quota };
   const gate = await markQuotaPaused({
     reason: 'Codex 返回额度耗尽错误（' + textHit.matchedText + '）',
-    windows: quota.windows || [],
     auth,
   });
-  return { exhausted: true, gate, quota };
+  return { exhausted: true, gate };
 }
 
 function quotaFromGate(gate) {
-  return { status: 'ok', windows: gate.windows, checkedAt: gate.updatedAt };
+  return {
+    status: gate.windows.length ? 'ok' : 'unqueried', windows: gate.windows,
+    checkedAt: gate.updatedAt || null,
+  };
 }
 
-export async function checkPreFlightQuota({ version = CLIENT_VERSION, signal, binary, probeFn } = {}) {
-  const probe = probeFn || ((opts) => readCodexQuota(version, opts));
-  for (let attempt = 0; attempt < 2; attempt++) {
-    signal?.throwIfAborted();
-    const auth = await readQuotaAuth();
-    const gate = await readQuotaGate({ includeWaiters: false, auth });
-    if ((await readQuotaAuth()).revision !== auth.revision) continue;
-    const now = Date.now();
-    const pastReset = gate.resetsAt && now >= gate.resetsAt * 1000 + 5_000;
-    if (gate.paused && !gate.legacy && !pastReset && now - gate.updatedAt < SHARED_PROBE_COOLDOWN_MS) {
-      return { exhausted: true, gate, quota: quotaFromGate(gate), auth };
-    }
-    if (!gate.paused && gate.windows.length && now - gate.updatedAt < CACHE_MS) {
-      return { exhausted: false, gate: null, quota: quotaFromGate(gate), auth };
-    }
-
-    const observedAt = Date.now();
-    const quota = await probe({ force: gate.paused, signal, binary });
-    if ((await readQuotaAuth()).revision !== auth.revision) continue;
-    if (probeFn) await syncGateFromQuota(quota, auth, observedAt);
-    if (quota.status === 'ok' && quota.windows.length) {
-      const analysis = analyzeQuotaWindows(quota.windows);
-      if (!analysis.exhausted) return { exhausted: false, gate: null, quota, auth };
-      const latest = await readQuotaGate({ includeWaiters: false, auth });
-      const pause = latest.paused ? latest : { ...analysis, paused: true, windows: quota.windows };
-      return { exhausted: true, gate: pause, quota, auth };
-    }
-    return { exhausted: gate.paused, gate: gate.paused ? gate : null, quota, auth };
-  }
-  return { exhausted: false, gate: null, quota: { status: 'unavailable', windows: [] } };
+export async function readQuotaStatus() {
+  const gate = await readQuotaGate();
+  return { ...quotaFromGate(gate), gate };
 }
 
-export function computeNextSleepMs(resetsAtSec, nowMs = Date.now(), attempt = 0) {
-  if (Number.isFinite(resetsAtSec) && resetsAtSec > 0) {
-    const remainingMs = resetsAtSec * 1000 - nowMs;
-    if (remainingMs > 10 * 60_000) return 3 * 60_000;
-    if (remainingMs > 2 * 60_000) return 60_000;
-    if (remainingMs > 0) return Math.min(60_000, remainingMs + 10_000);
-    return attempt < 4 ? 30_000 : 60_000;
-  }
-  return Math.min(180_000, 60_000 + attempt * 30_000);
-}
-
-export function sleepAbortable(ms, signal) {
+function sleepAbortable(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason || new Error('Aborted'));
@@ -537,86 +462,62 @@ export function sleepAbortable(ms, signal) {
 }
 
 export async function waitForQuotaRecovery({
-  version = CLIENT_VERSION,
   signal,
-  binary,
-  probeFn,
-  sleepFn = sleepAbortable,
-  computeSleep = computeNextSleepMs,
-  jitterMaxMs = 1_500,
-  heartbeatIntervalMs = 15 * 60_000,
+  pausedGate,
   waiterMeta = {},
   onPauseStart,
-  onHeartbeat,
   onRecovered,
 } = {}) {
+  const dir = gateDirectory();
+  await checkDirectory(activityDir(), true);
+  await checkDirectory(dir, true);
   const unregister = await registerWaiter(waiterMeta);
   const pauseStartedAt = Date.now();
-  let lastHeartbeatAt = pauseStartedAt;
-  let notifiedStart = false;
-  let attempt = 0;
-  let previousRevision;
-  let nextProbeAt = 0;
+  const watcher = new AbortController();
+  const watchSignal = signal ? AbortSignal.any([signal, watcher.signal]) : watcher.signal;
+  const changes = fs.watch(dir, { signal: watchSignal });
+  const nextChange = () => changes.next().then(() => null, (error) => error);
+  // Begin listening before reading so a refresh racing with pause registration survives.
+  let changed = nextChange();
+  const after = pausedGate?.observedAt || pausedGate?.updatedAt || pauseStartedAt;
 
   try {
+    if (onPauseStart) onPauseStart({ ...pausedGate, waitingCount: await countActiveWaiters() });
     while (true) {
       signal?.throwIfAborted();
       const auth = await readQuotaAuth();
-      let gate = await readQuotaGate({ includeWaiters: false, auth });
-      const now = Date.now();
-      let quota;
-      if (!gate.paused && gate.windows.length && now - gate.updatedAt < CACHE_MS) {
-        quota = quotaFromGate(gate);
-      } else if (previousRevision !== auth.revision || now >= nextProbeAt) {
-        if (previousRevision !== auth.revision) attempt = 0;
-        const check = await checkPreFlightQuota({ version, signal, binary, probeFn });
-        if (check.auth?.revision !== auth.revision) {
-          await sleepFn(RECOVERY_STATE_CHECK_MS, signal);
-          continue;
-        }
-        previousRevision = auth.revision;
-        if (!check.exhausted && check.quota.status === 'ok' && check.quota.windows.length) {
-          quota = check.quota;
-        }
-        if (check.gate) gate = check.gate;
-        const now = Date.now();
-        nextProbeAt = now + computeSleep(gate.resetsAt, now, attempt++);
-      }
-
-      if (quota) {
-        if (jitterMaxMs > 0 && notifiedStart) await sleepFn(Math.floor(Math.random() * jitterMaxMs), signal);
+      const gate = await readQuotaGate({ includeWaiters: false, auth });
+      if (!gate.paused && gate.manual && gate.windows.length && gate.observedAt >= after) {
+        await sleepAbortable(Math.floor(Math.random() * 1_000), signal);
         if ((await readQuotaAuth()).revision !== auth.revision) continue;
-        const recovered = { quota, waitedMs: Date.now() - pauseStartedAt };
-        onRecovered?.(recovered);
-        return recovered;
+        const latest = await readQuotaGate({ includeWaiters: false, auth });
+        if (!latest.paused && latest.manual && latest.windows.length && latest.observedAt >= after) {
+          const recovered = { quota: quotaFromGate(latest), waitedMs: Date.now() - pauseStartedAt };
+          onRecovered?.(recovered);
+          return recovered;
+        }
       }
-
-      if (!notifiedStart) {
-        notifiedStart = true;
-        if (onPauseStart) onPauseStart({ ...gate, waitingCount: await countActiveWaiters() });
-      } else if (Date.now() - lastHeartbeatAt >= heartbeatIntervalMs) {
-        lastHeartbeatAt = Date.now();
-        if (onHeartbeat) onHeartbeat({ ...gate, waitingCount: await countActiveWaiters() }, Date.now() - pauseStartedAt);
-      }
-
-      const sleepMs = Math.min(RECOVERY_STATE_CHECK_MS, Math.max(1, nextProbeAt - Date.now()));
-      await sleepFn(sleepMs, signal);
+      const error = await changed;
+      if (error) throw error;
+      changed = nextChange();
     }
   } finally {
+    watcher.abort();
+    await changes.return();
     await unregister();
   }
 }
 
 export function formatQuotaPausedMessage(gate, { includeRunnerHint = false } = {}) {
   const lines = [
-    'CODEX_QUOTA_EXHAUSTED: ' + (gate?.reason || 'Codex 额度已耗尽') + '，当前 Codex 登录下的插件任务已暂停，等待额度恢复。',
-    '预计恢复时间: ' + formatResetTime(gate?.resetsAt),
+    'CODEX_QUOTA_EXHAUSTED: ' + (gate?.reason || 'Codex 额度已耗尽') + '。请在 Codex Live 点击「查询额度」。',
+    '额度重置时间 ' + formatResetTime(gate?.resetsAt),
   ];
   if (Array.isArray(gate?.windows) && gate.windows.length) {
     lines.push('当前窗口: ' + formatQuotaWindowsSummary(gate.windows));
   }
   if (includeRunnerHint) {
-    lines.push('可用后台运行器等待恢复。切换 Codex 登录或兑换用量重置卡后，可点击 Codex Live 的「查询额度」。');
+    lines.push('后台任务确认额度充足后会继续。短任务请在查询后重新发起。');
   }
   return lines.join('\n');
 }

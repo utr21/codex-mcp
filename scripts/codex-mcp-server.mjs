@@ -9,8 +9,7 @@ import {
   MAX_ACCEPTANCE_ITEM_LENGTH, MAX_ACCEPTANCE_ITEMS, unobservedAcceptance,
 } from './acceptance-receipt.mjs';
 import {
-  checkPreFlightQuota, confirmQuotaExhausted, formatQuotaPausedMessage,
-  readCodexQuota, readQuotaAuth, readQuotaGate, waitForQuotaRecovery,
+  confirmQuotaExhausted, formatQuotaPausedMessage, readQuotaAuth, readQuotaGate, readQuotaStatus,
 } from './quota-guard.mjs';
 import { coordinatorTools, performTaskTool, verifyWorker, workerTools } from './task-tools.mjs';
 
@@ -50,7 +49,7 @@ function defineTool(name, description, properties, required = []) {
 
 const workerMode = process.argv[2] === '--task-worker';
 const TOOLS = workerMode ? workerTools : [
-  defineTool('codex_status', 'Check the local Codex CLI path, version and authentication without a model call.', {}),
+  defineTool('codex_status', 'Check the local Codex CLI path, version, authentication and last manual quota result.', {}),
   defineTool('codex_run', 'Run a short Codex task. Returns its reply, thread_id, Git changes and results for a supplied acceptance plan. Use the runner for long tasks.',
     {
       ...common, prompt, acceptance,
@@ -143,11 +142,10 @@ async function performTool(name, args, context) {
     if (name === 'codex_status') {
       const discovery = await resolveCodexBinary(true);
       signal.throwIfAborted();
-      const [status, quota] = await Promise.all([
+      const [status, { gate: quotaGate, ...quota }] = await Promise.all([
         loginStatus(discovery.selected, signal),
-        readCodexQuota(SERVER_INFO.version, { force: true, signal, binary: discovery.selected }),
+        readQuotaStatus(),
       ]);
-      const quotaGate = await readQuotaGate();
       return textResult(JSON.stringify({
         selectedBinary: discovery.selected.path, version: discovery.selected.versionText, ...status,
         quota, quotaGate,
@@ -171,19 +169,9 @@ async function performTool(name, args, context) {
     ({ selected } = await resolveCodexBinary());
     signal.throwIfAborted();
 
-    const preflight = await checkPreFlightQuota({ version: SERVER_INFO.version, signal, binary: selected });
-    if (preflight.exhausted) {
-      const remainingBudgetMs = context.receivedAt + seconds * 1000 - Date.now();
-      const resetWaitMs = preflight.gate?.resetsAt ? preflight.gate.resetsAt * 1000 - Date.now() + 12_000 : Infinity;
-      if (Number.isFinite(resetWaitMs) && resetWaitMs > 0 && resetWaitMs <= remainingBudgetMs - 35_000) {
-        logErr('Codex quota resets shortly (' + Math.round(resetWaitMs / 1000) + 's); waiting before executing ' + name);
-        await waitForQuotaRecovery({
-          version: SERVER_INFO.version, signal, binary: selected,
-          waiterMeta: { mode, cwd: workingDir, threadId, surface: 'mcp' },
-        });
-      } else {
-        return textResult(formatQuotaPausedMessage(preflight.gate, { includeRunnerHint: true }), true);
-      }
+    const quotaGate = await readQuotaGate({ includeWaiters: false });
+    if (quotaGate.paused) {
+      return textResult(formatQuotaPausedMessage(quotaGate, { includeRunnerHint: true }), true);
     }
 
     const auth = await readQuotaAuth();
@@ -195,9 +183,7 @@ async function performTool(name, args, context) {
       signal, onDiagnostic: logErr,
     });
     if (result.failed && !signal.aborted) {
-      const quotaCheck = await confirmQuotaExhausted(result, {
-        version: SERVER_INFO.version, signal, binary: selected, auth,
-      });
+      const quotaCheck = await confirmQuotaExhausted(result, { signal, auth });
       if (quotaCheck.exhausted) {
         result = {
           ...result,
