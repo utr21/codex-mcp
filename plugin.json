@@ -1,8 +1,8 @@
 {
   "name": "codex-mcp",
   "displayName": "Codex MCP",
-  "description": "Codex delegation for Antigravity with a streaming background runner, login-aware quota pause and recovery, short MCP calls, and the Codex Live side pane.",
-  "version": "1.7.2",
+  "description": "Codex delegation for Antigravity with persistent tasks, two-way messaging, decision gates, and Codex Live.",
+  "version": "1.8.0-beta.1",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/codex",

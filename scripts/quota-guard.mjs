@@ -7,6 +7,7 @@ import readline from 'node:readline';
 import { resolveCodexBinary } from './codex-exec.mjs';
 import { activityDir, checkDirectory, codexHome, processAlive } from './session-activity.mjs';
 
+const CLIENT_VERSION = JSON.parse(await fs.readFile(new URL('../plugin.json', import.meta.url), 'utf8')).version;
 const CACHE_MS = 60_000;
 const STALE_MS = 5 * CACHE_MS;
 const REQUEST_MS = 9_000;
@@ -254,7 +255,7 @@ async function fetchQuota(version, { signal, binary, auth }) {
   }
 }
 
-export async function readCodexQuota(version = '1.7.2', opts = {}) {
+export async function readCodexQuota(version = CLIENT_VERSION, opts = {}) {
   const { force = false, signal, binary } = opts;
   for (let attempt = 0; attempt < 2; attempt++) {
     signal?.throwIfAborted();
@@ -439,7 +440,7 @@ async function syncGateFromQuota(quota, auth, observedAt) {
   return gate;
 }
 
-export async function confirmQuotaExhausted(result, { version = '1.7.2', signal, binary, probeFn, auth } = {}) {
+export async function confirmQuotaExhausted(result, { version = CLIENT_VERSION, signal, binary, probeFn, auth } = {}) {
   const textHit = detectQuotaErrorInResult(result);
   if (!textHit.matched) return { exhausted: false, gate: null, quota: null };
   auth ??= await readQuotaAuth();
@@ -474,7 +475,7 @@ function quotaFromGate(gate) {
   return { status: 'ok', windows: gate.windows, checkedAt: gate.updatedAt };
 }
 
-export async function checkPreFlightQuota({ version = '1.7.2', signal, binary, probeFn } = {}) {
+export async function checkPreFlightQuota({ version = CLIENT_VERSION, signal, binary, probeFn } = {}) {
   const probe = probeFn || ((opts) => readCodexQuota(version, opts));
   for (let attempt = 0; attempt < 2; attempt++) {
     signal?.throwIfAborted();
@@ -536,7 +537,7 @@ export function sleepAbortable(ms, signal) {
 }
 
 export async function waitForQuotaRecovery({
-  version = '1.7.2',
+  version = CLIENT_VERSION,
   signal,
   binary,
   probeFn,
