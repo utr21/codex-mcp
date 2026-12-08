@@ -77,7 +77,7 @@ async function start() {
       return json(res, 200, { sessions: await listRecentSessions({ limit: 15 }) });
     }
     if (url.pathname === '/api/quota') {
-      return json(res, 200, await readCodexQuota(manifest.version));
+      return json(res, 200, await readCodexQuota(manifest.version, { force: url.searchParams.get('refresh') === '1' }));
     }
     if (url.pathname === '/api/session') {
       const data = await findSessionById(url.searchParams.get('id'));

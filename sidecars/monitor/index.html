@@ -97,6 +97,8 @@
       gap: 5px 12px;
       font-size: 11.5px;
     }
+    .quota-actions { display: flex; justify-content: flex-end; margin-bottom: 6px; }
+    .quota-actions button:disabled { opacity: 0.65; cursor: wait; }
     .quota-window {
       display: flex;
       flex-direction: column;
@@ -242,8 +244,11 @@
       </div>
     </div>
 
-    <section id="quotaBox" class="meta-card quota-card" aria-label="Codex 订阅额度">
-      <span class="quota-status">正在读取 Codex 额度…</span>
+    <section class="meta-card" aria-label="Codex 订阅额度">
+      <div class="quota-actions"><button id="queryQuotaBtn" type="button">查询额度</button></div>
+      <div id="quotaBox" class="quota-card" aria-live="polite">
+        <span class="quota-status">正在读取 Codex 额度…</span>
+      </div>
     </section>
     <select id="sessionSelect"></select>
     <div id="metaBox" class="meta-card"></div>
@@ -266,6 +271,7 @@
     const metaBox = document.getElementById('metaBox');
     const statusDot = document.getElementById('statusDot');
     const quotaBox = document.getElementById('quotaBox');
+    const queryQuotaBtn = document.getElementById('queryQuotaBtn');
     const timeline = document.getElementById('timeline');
     const openStepIds = new Set();
     const statusLabel = { running: '运行中', completed: '已完成', aborted: '已中止', idle: '空闲', unknown: '状态待确认' };
@@ -347,7 +353,7 @@
         elements.push(node(
           'div',
           'quota-paused',
-          '⏸️ ' + (gate.reason || 'Codex 额度已耗尽') + '，所有 Codex 对话已暂停' + waitText + '，预计 ' + resetText,
+          '⏸️ ' + (gate.reason || 'Codex 额度已耗尽') + '，插件任务暂停' + waitText + '，预计 ' + resetText,
         ));
       }
       if (!windows.length) {
@@ -374,17 +380,22 @@
       quotaBox.replaceChildren(...elements);
     }
 
-    async function refreshQuota() {
+    async function refreshQuota(force = false) {
       clearTimeout(quotaTimer);
       if (quotaLoading || document.hidden) return;
       quotaLoading = true;
+      queryQuotaBtn.disabled = true;
+      if (force) queryQuotaBtn.textContent = '查询中…';
       try {
-        const response = await apiGet('/api/quota', AbortSignal.timeout(24_000));
+        const endpoint = force ? '/api/quota?refresh=1' : '/api/quota';
+        const response = await apiGet(endpoint, AbortSignal.timeout(24_000));
         renderQuota(response.value);
       } catch {
         renderQuota({ status: 'unavailable' });
       } finally {
         quotaLoading = false;
+        queryQuotaBtn.disabled = false;
+        queryQuotaBtn.textContent = '查询额度';
         if (!document.hidden) quotaTimer = setTimeout(refreshQuota, 60_000);
       }
     }
@@ -594,6 +605,7 @@
       void refresh();
       void refreshQuota();
     });
+    queryQuotaBtn.addEventListener('click', () => void refreshQuota(true));
     document.getElementById('orderBtn').addEventListener('click', () => {
       reverseOrder = !reverseOrder;
       document.getElementById('orderBtn').textContent = reverseOrder ? '最新在前 ↓' : '最早在前 ↑';

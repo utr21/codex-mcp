@@ -8,7 +8,7 @@ import {
 import { unobservedAcceptance } from './acceptance-receipt.mjs';
 import {
   checkPreFlightQuota, confirmQuotaExhausted, formatQuotaPausedMessage,
-  formatQuotaWindowsSummary, formatResetTime, formatWaitDuration, waitForQuotaRecovery,
+  formatQuotaWindowsSummary, formatResetTime, formatWaitDuration, readQuotaAuth, waitForQuotaRecovery,
 } from './quota-guard.mjs';
 
 const MAX_QUOTA_PAUSES = 10;
@@ -177,7 +177,7 @@ function createPausableTimer(timeoutSec, onTimeout) {
 async function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 1 && ['--help', '-h'].includes(argv[0])) {
-    console.log('node codex-runner.mjs --mode run|reply|review --cwd <dir> --sandbox <policy> --model <model> --effort <effort> --timeout <seconds> [--no-wait-quota] --prompt-file <file>\nreply requires --thread-id. review accepts --uncommitted, --base or --commit.\nWhen Codex quota is exhausted, the runner pauses globally across all conversations and resumes automatically after quota resets.');
+    console.log('node codex-runner.mjs --mode run|reply|review --cwd <dir> --sandbox <policy> --model <model> --effort <effort> --timeout <seconds> [--no-wait-quota] --prompt-file <file>\nreply requires --thread-id. review accepts --uncommitted, --base or --commit.\nWhen quota is exhausted, the runner waits for available quota under the current Codex login.');
     return;
   }
   const opts = parseArgs(argv);
@@ -220,7 +220,7 @@ async function main() {
         waiterMeta: { mode: currentOpts.mode, cwd: currentOpts.cwd, threadId: currentOpts.threadId || '' },
         onPauseStart: (gate) => {
           const g = gate || initialGate;
-          logStep('⏸️', (g?.reason || 'Codex 额度已耗尽') + '，已全局暂停所有 Codex 对话，预计恢复时间: ' +
+          logStep('⏸️', (g?.reason || '正在确认当前 Codex 登录的额度') + '，预计恢复时间: ' +
             formatResetTime(g?.resetsAt) + '（当前等待对话数: ' + (g?.waitingCount || 1) + '）');
         },
         onHeartbeat: (gate, elapsedMs) => {
@@ -259,6 +259,7 @@ async function main() {
           ' | 沙箱=' + currentOpts.sandbox + (currentOpts.threadId ? ' | thread_id=' + currentOpts.threadId : ''));
         if (pauseCount === 0) logStep('📁', '工作目录: ' + currentOpts.cwd);
 
+        const auth = await readQuotaAuth();
         result = await executeCodex(binary, {
           ...currentOpts,
           signal: controller.signal,
@@ -269,7 +270,7 @@ async function main() {
 
         if (!result.failed || interruption || controller.signal.aborted) break;
 
-        const quotaCheck = await confirmQuotaExhausted(result, { signal: controller.signal, binary });
+        const quotaCheck = await confirmQuotaExhausted(result, { signal: controller.signal, binary, auth });
         if (!quotaCheck.exhausted) break;
 
         if (!opts.waitQuota || pauseCount >= MAX_QUOTA_PAUSES) {
@@ -278,7 +279,7 @@ async function main() {
           break;
         }
 
-        logStep('⏸️', '执行中途检测到 Codex 额度耗尽，已触发全局暂停，等待额度恢复后自动续跑...');
+        logStep('⏸️', '执行中途检测到当前 Codex 登录额度耗尽，等待有可用额度后自动续跑…');
         await waitForRecovery(quotaCheck.gate);
 
         if (result.threadId && !opts.ephemeral && opts.mode !== 'review') {

@@ -10,7 +10,7 @@ import {
 } from './acceptance-receipt.mjs';
 import {
   checkPreFlightQuota, confirmQuotaExhausted, formatQuotaPausedMessage,
-  readCodexQuota, readQuotaGate, waitForQuotaRecovery,
+  readCodexQuota, readQuotaAuth, readQuotaGate, waitForQuotaRecovery,
 } from './quota-guard.mjs';
 
 const manifest = JSON.parse(fs.readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
@@ -131,11 +131,11 @@ async function performTool(name, args, context) {
     if (name === 'codex_status') {
       const discovery = await resolveCodexBinary(true);
       signal.throwIfAborted();
-      const [status, quota, quotaGate] = await Promise.all([
+      const [status, quota] = await Promise.all([
         loginStatus(discovery.selected, signal),
         readCodexQuota(SERVER_INFO.version, { force: true, signal, binary: discovery.selected }),
-        readQuotaGate({ includeWaiters: true }),
       ]);
+      const quotaGate = await readQuotaGate();
       return textResult(JSON.stringify({
         selectedBinary: discovery.selected.path, version: discovery.selected.versionText, ...status,
         quota, quotaGate,
@@ -174,6 +174,7 @@ async function performTool(name, args, context) {
       }
     }
 
+    const auth = await readQuotaAuth();
     let result = await executeCodex(selected, {
       ...prepared, mode, cwd: workingDir, threadId, model: args.model,
       sandbox: args.sandbox, effort: args.reasoning_effort, all: args.all,
@@ -183,7 +184,7 @@ async function performTool(name, args, context) {
     });
     if (result.failed && !signal.aborted) {
       const quotaCheck = await confirmQuotaExhausted(result, {
-        version: SERVER_INFO.version, signal, binary: selected,
+        version: SERVER_INFO.version, signal, binary: selected, auth,
       });
       if (quotaCheck.exhausted) {
         result = {

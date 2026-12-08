@@ -1,8 +1,8 @@
 {
   "name": "codex-mcp",
   "displayName": "Codex MCP",
-  "description": "Codex delegation for Antigravity with a streaming background runner, global quota-exhaustion pause/auto-resume, short MCP calls, and the Codex Live side pane.",
-  "version": "1.7.1",
+  "description": "Codex delegation for Antigravity with a streaming background runner, login-aware quota pause and recovery, short MCP calls, and the Codex Live side pane.",
+  "version": "1.7.2",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/codex",
