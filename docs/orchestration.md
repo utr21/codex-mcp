@@ -2,7 +2,7 @@
 
 ## 配置与升级
 
-v1.8.0-beta.1 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。Windows 实测的 Codex CLI 为 `0.174.0-alpha.17`。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。
+v1.8.0-beta.2 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。Windows 实测的 Codex CLI 为 `0.174.0-alpha.17`。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。
 
 1. 等正在运行的插件任务结束。将旧插件目录备份到 Antigravity 的插件搜索目录之外。
 2. 解压版本包，使 `plugin.json`、`mcp_config.json`、`scripts/`、`sidecars/` 和 `skills/` 位于同一个 `codex-mcp` 插件根目录。
@@ -49,5 +49,7 @@ Runner 为每次派发注入专用 stdio MCP 服务 `codex_mcp_task_bridge`。�
 派发从 `queued` 进入 `starting` 和 `running`。额度暂停时进入 `quota_paused`，阻塞问题或决策进入 `waiting_input` 或 `waiting_decision`。异常失联时先确认进程身份和停止点，证据不足显示 `unknown`。确认进程停止后可以在 `waiting_retry` 提供核查证据，进入 `recovering`。`awaiting_review` 后由 AGY 记录 `accepted` 或 `rejected`。任务还可能以 `failed` 或 `cancelled` 结束。
 
 Runner 通过可观测的命令、文件变更和 MCP 事件核查停止边界。独立外部进程的结果仍需核查。额度中断前已有外部命令时，恢复需要额外的核查证据。取消的任务不会因为额度恢复重新启动，决策过期也不会获得自动批准。
+
+工作目录应保留到任务验收结束。启动或恢复时如果报告目录缺失，恢复原路径及需要的工作文件后，复用原 `operation_id`。当前错误在 Runner 重新取得执行权后清除，之前的失败原因保留在事件中。
 
 每项任务最多八次派发、三次返工、128 条消息。消息正文最多 4096 字节，默认七天过期。每次派发仅开放当前任务的 Worker 操作，Worker 能力和任务密钥在状态目录中以摘要验证。以同一操作系统用户运行的完全访问进程具有该用户的文件权限，协议能力用于防止一般的错误派发和跨任务访问。
