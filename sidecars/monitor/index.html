@@ -1,0 +1,638 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Codex Live</title>
+  <script src="/preload.js"></script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: #f4f1ea;
+      --foreground: #282720;
+      background: var(--background);
+      color: var(--foreground);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0f1117;
+        --foreground: #e5e7eb;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--background);
+      color: var(--foreground);
+    }
+    .monitor {
+      padding: 12px;
+      font: 12.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .dot {
+      width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0;
+      background: #6b7280;
+    }
+    .dot.running {
+      background: #22c55e;
+      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
+      animation: pulse 1.6s infinite;
+    }
+    .dot.completed { background: #38bdf8; }
+    .dot.aborted { background: #f59e0b; }
+    .dot.unknown { background: #fbbf24; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.92); }
+    }
+    h1 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; }
+    .controls { display: flex; align-items: center; gap: 6px; }
+    button, select {
+      background: var(--card, rgba(127,127,127,0.12));
+      color: inherit;
+      border: 1px solid var(--border, rgba(127,127,127,0.28));
+      border-radius: 7px;
+      padding: 4px 8px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover { filter: brightness(1.12); }
+    select { width: 100%; margin-bottom: 8px; text-overflow: ellipsis; }
+    .meta-card {
+      border: 1px solid var(--border, rgba(127,127,127,0.24));
+      background: var(--card, rgba(127,127,127,0.07));
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .meta-prompt {
+      font-weight: 600;
+      margin-bottom: 4px;
+      word-break: break-word;
+    }
+    .meta-prompt-details {
+      margin: 0 0 8px;
+    }
+    .meta-prompt-details pre {
+      max-height: 280px;
+    }
+    .meta-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      font-size: 11.5px;
+      opacity: 0.85;
+    }
+    .quota-card {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 114px), 1fr));
+      gap: 5px 12px;
+      font-size: 11.5px;
+    }
+    .quota-window {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .quota-value { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .quota-reset, .quota-status { opacity: 0.76; }
+    .quota-status { grid-column: 1 / -1; }
+    .quota-paused {
+      grid-column: 1 / -1;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.14);
+      font-weight: 600;
+      line-height: 1.45;
+    }
+    .meta-path {
+      margin-top: 5px;
+      font-size: 11px;
+      opacity: 0.7;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      word-break: break-all;
+    }
+    .filters {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .filter-group {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip {
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      opacity: 0.78;
+    }
+    .chip.active {
+      background: var(--primary, #38bdf8);
+      color: var(--primary-foreground, #090d16);
+      border-color: transparent;
+      opacity: 1;
+      font-weight: 600;
+    }
+    .order-btn {
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    .timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .step {
+      border: 1px solid var(--border, rgba(127,127,127,0.22));
+      background: var(--card, rgba(127,127,127,0.05));
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .step.running {
+      border-left: 3px solid #22c55e;
+      background: rgba(34, 197, 94, 0.08);
+    }
+    .step.commentary { border-left: 3px solid #38bdf8; }
+    .step.final { border-left: 3px solid #22c55e; }
+    .step.file { border-left: 3px solid #a78bfa; }
+    .step.command { border-left: 3px solid #f59e0b; }
+    .step.tool { border-left: 3px solid #60a5fa; }
+    .step.search { border-left: 3px solid #ec4899; }
+    .step.reasoning {
+      border-left: 3px solid rgba(148,163,184,0.5);
+      padding: 5px 10px;
+      opacity: 0.78;
+    }
+    .step-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(127,127,127,0.16);
+      white-space: nowrap;
+    }
+    .time {
+      font-size: 11px;
+      opacity: 0.65;
+      font-family: ui-monospace, Consolas, monospace;
+      white-space: nowrap;
+    }
+    .step-title {
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+    details { margin-top: 5px; }
+    summary {
+      cursor: pointer;
+      font-size: 11.5px;
+      opacity: 0.75;
+      user-select: none;
+    }
+    pre {
+      margin: 6px 0 0;
+      padding: 8px;
+      border-radius: 6px;
+      background: rgba(0,0,0,0.22);
+      font: 11.5px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 260px;
+      overflow: auto;
+    }
+    .empty {
+      text-align: center;
+      padding: 28px 12px;
+      opacity: 0.7;
+    }
+  </style>
+</head>
+<body>
+  <main class="monitor">
+    <div class="header">
+      <div class="title-wrap">
+        <span id="statusDot" class="dot"></span>
+        <h1>Codex Live 步骤监控</h1>
+      </div>
+      <div class="controls">
+        <button id="copyIdBtn" title="复制当前会话 thread_id">复制 ID</button>
+        <button id="refreshBtn" title="立即刷新">刷新</button>
+      </div>
+    </div>
+
+    <section id="quotaBox" class="meta-card quota-card" aria-label="Codex 订阅额度">
+      <span class="quota-status">正在读取 Codex 额度…</span>
+    </section>
+    <select id="sessionSelect"></select>
+    <div id="metaBox" class="meta-card"></div>
+
+    <div class="filters">
+      <div class="filter-group">
+        <button class="chip active" data-filter="all">全部步骤</button>
+        <button class="chip" data-filter="key">播报 / 文件 / 结论</button>
+        <button class="chip" data-filter="command">仅命令与工具</button>
+      </div>
+      <button id="orderBtn" class="order-btn" title="切换步骤排序方式">最新在前 ↓</button>
+    </div>
+
+    <div id="timeline" class="timeline"></div>
+  </main>
+
+  <script>
+    const token = new URLSearchParams(location.search).get('token') || '';
+    const sel = document.getElementById('sessionSelect');
+    const metaBox = document.getElementById('metaBox');
+    const statusDot = document.getElementById('statusDot');
+    const quotaBox = document.getElementById('quotaBox');
+    const timeline = document.getElementById('timeline');
+    const openStepIds = new Set();
+    const statusLabel = { running: '运行中', completed: '已完成', aborted: '已中止', idle: '空闲', unknown: '状态待确认' };
+    const kindLabel = {
+      running: '⏳ 正在执行', pending: '⏱ 等待确认', commentary: '💬 阶段播报', final: '🏁 最终回复',
+      command: '💻 终端命令', file: '📝 文件变更', tool: '🔧 工具调用', search: '🔎 搜索', reasoning: '💭 思考',
+    };
+
+    let selectedId = null;
+    let userPinned = false;
+    let currentFilter = 'all';
+    let reverseOrder = true;
+    let lastOptionsKey = '';
+    let lastRenderKey = '';
+    let lastMetaPromptKey = '';
+    let promptExpanded = false;
+    let promptBoxEl = null;
+    let metaStatsEl = null;
+    let displayedDetail = null;
+    let detailEtag = null;
+    let fresh = 0;
+    let timer;
+    let controller;
+    let delay = 1500;
+    let quotaTimer;
+    let quotaLoading = false;
+
+    function node(tag, className, text) {
+      const item = document.createElement(tag);
+      if (className) item.className = className;
+      if (text !== undefined) item.textContent = text;
+      return item;
+    }
+
+    function fmtTime(iso) {
+      const d = iso ? new Date(iso) : null;
+      return !d || Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('zh-CN', { hour12: false });
+    }
+
+    function fmtDuration(sec) {
+      if (!Number.isFinite(sec) || sec <= 0) return '0s';
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return m > 0 ? m + '分' + s + '秒' : s + '秒';
+    }
+
+    function fmtNum(n) {
+      if (!Number.isFinite(n)) return '-';
+      return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+    }
+
+    async function apiGet(url, signal, etag) {
+      const headers = { 'x-sidecar-token': token };
+      if (etag) headers['If-None-Match'] = etag;
+      const res = await fetch(url, { headers, signal });
+      if (res.status === 304) return null;
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return { value: await res.json(), etag: res.headers.get('ETag') };
+    }
+
+    function quotaLabel(minutes, index) {
+      if (minutes === 300) return '5 小时';
+      if (minutes === 10080) return '每周';
+      if (minutes >= 60 && minutes % 60 === 0) return minutes / 60 + ' 小时';
+      if (minutes) return minutes + ' 分钟';
+      return index === 0 ? '主要额度' : '次要额度';
+    }
+
+    function renderQuota(quota) {
+      const { windows = [], status, gate } = quota || {};
+      const elements = [];
+      if (gate?.paused) {
+        const resetText = gate.resetsAt
+          ? new Date(gate.resetsAt * 1000).toLocaleString('zh-CN', {
+              month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+            }) + ' 重置后自动恢复'
+          : '自动定时检测恢复';
+        const waitText = gate.waitingCount > 0 ? '（当前 ' + gate.waitingCount + ' 个对话等待中）' : '';
+        elements.push(node(
+          'div',
+          'quota-paused',
+          '⏸️ ' + (gate.reason || 'Codex 额度已耗尽') + '，所有 Codex 对话已暂停' + waitText + '，预计 ' + resetText,
+        ));
+      }
+      if (!windows.length) {
+        const text = status === 'empty' ? '当前账户没有返回订阅额度窗口' : 'Codex 订阅额度暂不可用';
+        elements.push(node('span', 'quota-status', text));
+        quotaBox.replaceChildren(...elements);
+        return;
+      }
+      for (let i = 0; i < windows.length; i++) {
+        const quotaWindow = windows[i];
+        const entry = node('div', 'quota-window');
+        entry.append(node('span', 'quota-value', quotaLabel(quotaWindow.minutes, i) + ' 剩余 ' + quotaWindow.remainingPercent + '%'));
+        const reset = new Date(quotaWindow.resetsAt * 1000);
+        if (quotaWindow.resetsAt && Number.isFinite(reset.getTime())) {
+          entry.append(node('span', 'quota-reset', reset.toLocaleString('zh-CN', {
+            month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+          }) + ' 重置'));
+        }
+        elements.push(entry);
+      }
+      if (status === 'stale') {
+        elements.push(node('span', 'quota-status', '上次查询 ' + fmtTime(quota.checkedAt) + '（暂未更新）'));
+      }
+      quotaBox.replaceChildren(...elements);
+    }
+
+    async function refreshQuota() {
+      clearTimeout(quotaTimer);
+      if (quotaLoading || document.hidden) return;
+      quotaLoading = true;
+      try {
+        const response = await apiGet('/api/quota', AbortSignal.timeout(24_000));
+        renderQuota(response.value);
+      } catch {
+        renderQuota({ status: 'unavailable' });
+      } finally {
+        quotaLoading = false;
+        if (!document.hidden) quotaTimer = setTimeout(refreshQuota, 60_000);
+      }
+    }
+
+    function setMessage(message) {
+      lastMetaPromptKey = '';
+      promptBoxEl = null;
+      metaStatsEl = null;
+      metaBox.replaceChildren(node('div', 'empty', message));
+    }
+
+    function renderMeta(detail) {
+      const meta = detail.meta;
+      statusDot.className = 'dot ' + (Object.hasOwn(statusLabel, meta.status) ? meta.status : 'unknown');
+      const usage = meta.usage || {};
+      const tokenText = usage.total_tokens
+        ? 'Token ' + fmtNum(usage.total_tokens) + '（缓存 ' + fmtNum(usage.cached_input_tokens || 0) +
+          ' / 输出 ' + fmtNum(usage.output_tokens || 0) + '）'
+        : 'Token 统计等待中';
+      const elapsed = meta.status === 'running'
+        ? Math.max(meta.durationSec, Math.round((Date.now() - Date.parse(meta.turnStartedAt)) / 1000))
+        : meta.durationSec;
+      const grid = node('div', 'meta-grid');
+      const count = meta.counts || {};
+      for (const text of [
+        '状态：' + (statusLabel[meta.status] || '状态待确认'),
+        '模型：' + (meta.model || '-'),
+        '耗时：' + fmtDuration(elapsed),
+        '步骤：' + detail.totalSteps + '（播报 ' + (count.commentary || 0) + ' / 命令 ' +
+          (count.command || 0) + ' / 文件 ' + (count.file || 0) + '）',
+        tokenText,
+      ]) grid.append(node('span', '', text));
+
+      const promptFull = typeof meta.promptFull === 'string' ? meta.promptFull.trim() : '';
+      const promptPreview = meta.promptPreview || '(未提取到任务标题)';
+      const promptKey = meta.id + '|' + promptPreview + '|' + promptFull.length;
+      if (promptKey !== lastMetaPromptKey || !promptBoxEl || !metaStatsEl || !promptBoxEl.isConnected) {
+        lastMetaPromptKey = promptKey;
+        promptBoxEl = node('div');
+        promptBoxEl.append(node('div', 'meta-prompt', promptPreview));
+        if (promptFull && (promptFull.length > promptPreview.length || promptPreview.endsWith('…'))) {
+          const details = node('details', 'meta-prompt-details');
+          details.open = promptExpanded;
+          const summary = node('summary', '', promptExpanded ? '收起完整任务单' : '展开完整任务单');
+          details.append(summary, node('pre', '', promptFull));
+          details.addEventListener('toggle', () => {
+            if (!details.isConnected) return;
+            promptExpanded = details.open;
+            summary.textContent = promptExpanded ? '收起完整任务单' : '展开完整任务单';
+          });
+          promptBoxEl.append(details);
+        }
+        metaStatsEl = node('div');
+        metaBox.replaceChildren(promptBoxEl, metaStatsEl);
+      }
+
+      metaStatsEl.replaceChildren(
+        grid,
+        node('div', 'meta-path', '目录：' + (meta.cwd || '-') + ' | ID：' + meta.id),
+      );
+    }
+
+    function renderTimeline(steps) {
+      const filtered = steps.filter((s) => {
+        if (currentFilter === 'key') return ['commentary', 'file', 'final'].includes(s.kind);
+        if (currentFilter === 'command') return ['command', 'tool', 'search', 'running', 'pending'].includes(s.kind);
+        return true;
+      });
+      if (!filtered.length) {
+        timeline.replaceChildren(node('div', 'empty', '当前筛选条件下暂无步骤记录'));
+        return;
+      }
+      const ordered = reverseOrder ? filtered.slice().reverse() : filtered;
+      const atBottom = !reverseOrder && (window.innerHeight + window.scrollY) >= (document.body.offsetHeight - 60);
+      const fragment = document.createDocumentFragment();
+      const visibleStepIds = new Set(steps.map((s) => String(s.idx)));
+      for (const id of openStepIds) {
+        if (!visibleStepIds.has(id)) openStepIds.delete(id);
+      }
+      for (const s of ordered) {
+        const kind = Object.hasOwn(kindLabel, s.kind) ? s.kind : 'tool';
+        const card = node('div', 'step ' + kind);
+        const head = node('div', 'step-head');
+        const badges = node('span');
+        badges.append(node('span', 'badge', '#' + s.idx + ' ' + kindLabel[kind]));
+        if (Number.isInteger(s.exitCode)) badges.append(node('span', 'badge', 'exit ' + s.exitCode));
+        head.append(badges, node('span', 'time', fmtTime(s.ts)));
+        card.append(head);
+        if (kind === 'commentary' || kind === 'final') {
+          card.append(node('div', 'step-title', s.detail || s.title));
+        } else {
+          card.append(node('div', 'step-title', s.title));
+          if (s.detail?.trim() && s.detail.trim() !== s.title?.trim()) {
+            const id = String(s.idx);
+            const detail = node('details');
+            detail.open = openStepIds.has(id);
+            detail.append(node('summary', '', '展开详情'), node('pre', '', s.detail));
+            detail.addEventListener('toggle', () => {
+              if (!detail.isConnected) return;
+              if (detail.open) openStepIds.add(id);
+              else openStepIds.delete(id);
+            });
+            card.append(detail);
+          }
+        }
+        fragment.append(card);
+      }
+      timeline.replaceChildren(fragment);
+      if (atBottom) window.scrollTo(0, document.body.scrollHeight);
+    }
+
+    function setSelected(id) {
+      if (id === selectedId) return;
+      selectedId = id;
+      displayedDetail = null;
+      detailEtag = null;
+      lastRenderKey = '';
+      lastMetaPromptKey = '';
+      promptExpanded = false;
+      openStepIds.clear();
+      statusDot.className = 'dot';
+      timeline.replaceChildren();
+      setMessage('读取会话…');
+    }
+
+    function renderOptions(sessions) {
+      const key = JSON.stringify(sessions.map((s) => [s.id, s.status, s.updatedAt, s.promptPreview]));
+      const hasSelection = [...sel.options].some((o) => o.value === selectedId);
+      if (key !== lastOptionsKey && (document.activeElement !== sel || !hasSelection)) {
+        lastOptionsKey = key;
+        sel.replaceChildren(...sessions.map((s) => {
+          const mark = s.status === 'running' ? '🟢 ' : (s.status === 'completed' ? '✅ ' : '⚪ ');
+          const option = node('option', '', mark + '[' + fmtTime(s.updatedAt) + '] ' + (s.promptPreview || s.id.slice(0, 12)));
+          option.value = s.id;
+          return option;
+        }));
+      }
+      if (sel.value !== selectedId && [...sel.options].some((o) => o.value === selectedId)) {
+        sel.value = selectedId;
+      }
+    }
+
+    function renderDetail(detail) {
+      renderMeta(detail);
+      const key = [detail.meta.id, detail.revision, currentFilter, reverseOrder].join('|');
+      if (key !== lastRenderKey) {
+        lastRenderKey = key;
+        renderTimeline(detail.steps || []);
+      }
+    }
+
+    async function refresh() {
+      clearTimeout(timer);
+      controller?.abort();
+      const seq = ++fresh;
+      controller = new AbortController();
+      const { signal } = controller;
+      try {
+        const list = await apiGet('/api/sessions', signal);
+        if (seq !== fresh) return;
+        const sessions = list.value.sessions || [];
+        delay = sessions.some((s) => s.status === 'running') ? 1500 : 4000;
+        if (!sessions.length) {
+          setSelected(null);
+          sel.replaceChildren(node('option', '', '暂无 Codex 会话记录'));
+          lastOptionsKey = '';
+          statusDot.className = 'dot idle';
+          setMessage('尚未检测到 Codex 会话文件');
+          timeline.replaceChildren();
+          return;
+        }
+
+        const selectionExists = sessions.some((s) => s.id === selectedId);
+        if (!selectionExists) userPinned = false;
+        if (!selectionExists || (!userPinned && document.activeElement !== sel)) {
+          setSelected((sessions.find((s) => s.status === 'running') || sessions[0]).id);
+        }
+        renderOptions(sessions);
+        const requested = selectedId;
+        const response = await apiGet('/api/session?id=' + encodeURIComponent(requested), signal, detailEtag);
+        if (seq !== fresh || requested !== selectedId) return;
+        if (response?.value?.meta) {
+          displayedDetail = response.value;
+          detailEtag = response.etag;
+        }
+        if (displayedDetail) renderDetail(displayedDetail);
+      } catch (error) {
+        if (seq === fresh && !signal.aborted) {
+          delay = 6000;
+          statusDot.className = 'dot unknown';
+          setMessage('刷新失败：' + error.message);
+          timeline.replaceChildren();
+          lastRenderKey = '';
+        }
+      } finally {
+        if (seq === fresh && !document.hidden) timer = setTimeout(refresh, delay);
+      }
+    }
+
+    sel.addEventListener('change', (event) => {
+      if (!event.target.value) return;
+      userPinned = true;
+      setSelected(event.target.value);
+      void refresh();
+    });
+    document.getElementById('refreshBtn').addEventListener('click', () => {
+      void refresh();
+      void refreshQuota();
+    });
+    document.getElementById('orderBtn').addEventListener('click', () => {
+      reverseOrder = !reverseOrder;
+      document.getElementById('orderBtn').textContent = reverseOrder ? '最新在前 ↓' : '最早在前 ↑';
+      if (displayedDetail) renderDetail(displayedDetail);
+    });
+    document.getElementById('copyIdBtn').addEventListener('click', async () => {
+      if (!selectedId) return;
+      const btn = document.getElementById('copyIdBtn');
+      try {
+        await navigator.clipboard.writeText(selectedId);
+        btn.textContent = '已复制';
+      } catch {
+        btn.textContent = '复制失败';
+      }
+      setTimeout(() => { btn.textContent = '复制 ID'; }, 1200);
+    });
+    for (const chip of document.querySelectorAll('.chip')) {
+      chip.addEventListener('click', () => {
+        for (const item of document.querySelectorAll('.chip')) item.classList.remove('active');
+        chip.classList.add('active');
+        currentFilter = chip.dataset.filter;
+        if (displayedDetail) renderDetail(displayedDetail);
+      });
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        clearTimeout(timer);
+        clearTimeout(quotaTimer);
+        fresh++;
+        controller?.abort();
+      } else {
+        void refresh();
+        void refreshQuota();
+      }
+    });
+    if (!document.hidden) {
+      void refresh();
+      void refreshQuota();
+    }
+  </script>
+</body>
+</html>
