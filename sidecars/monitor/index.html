@@ -124,6 +124,9 @@
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
       word-break: break-all;
     }
+    .task-line { margin-top: 6px; overflow-wrap: anywhere; }
+    .task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 5px; }
+    .task-actions select { width: auto; max-width: 100%; margin: 0; }
     .filters {
       display: flex;
       align-items: center;
@@ -250,6 +253,7 @@
         <span class="quota-status">正在读取 Codex 额度…</span>
       </div>
     </section>
+    <section id="taskBox" class="meta-card" aria-label="协同任务" hidden></section>
     <select id="sessionSelect"></select>
     <div id="metaBox" class="meta-card"></div>
 
@@ -272,9 +276,16 @@
     const statusDot = document.getElementById('statusDot');
     const quotaBox = document.getElementById('quotaBox');
     const queryQuotaBtn = document.getElementById('queryQuotaBtn');
+    const taskBox = document.getElementById('taskBox');
     const timeline = document.getElementById('timeline');
     const openStepIds = new Set();
     const statusLabel = { running: '运行中', completed: '已完成', aborted: '已中止', idle: '空闲', unknown: '状态待确认' };
+    const taskLabels = {
+      queued: '待派发', starting: '启动中', running: '执行中', quota_paused: '额度暂停',
+      waiting_decision: '等待决策', waiting_input: '等待回复', waiting_retry: '可核查恢复', unknown: '进程待确认',
+      recovering: '恢复中', awaiting_review: '等待验收', accepted: '验收通过', rejected: '验收失败',
+      failed: '执行失败', cancelled: '已取消',
+    };
     const kindLabel = {
       running: '⏳ 正在执行', pending: '⏱ 等待确认', commentary: '💬 阶段播报', final: '🏁 最终回复',
       command: '💻 终端命令', file: '📝 文件变更', tool: '🔧 工具调用', search: '🔎 搜索', reasoning: '💭 思考',
@@ -298,6 +309,8 @@
     let delay = 1500;
     let quotaTimer;
     let quotaLoading = false;
+    let attentionKey = '';
+    let decisionSubmitting = false;
 
     function node(tag, className, text) {
       const item = document.createElement(tag);
@@ -330,6 +343,101 @@
       if (res.status === 304) return null;
       if (!res.ok) throw new Error('HTTP ' + res.status);
       return { value: await res.json(), etag: res.headers.get('ETag') };
+    }
+
+    function renderAttention(attention) {
+      if (decisionSubmitting) return;
+      const key = JSON.stringify(attention || {});
+      if (attentionKey === key) return;
+      attentionKey = key;
+      taskBox.hidden = !attention;
+      taskBox.replaceChildren();
+      if (!attention) return;
+      if (attention.unavailable) {
+        taskBox.append(node('div', '', '任务状态暂不可用'));
+        return;
+      }
+      taskBox.append(node('strong', '', '协同任务 · ' + attention.pending + ' 条待处理事件'));
+      for (const task of attention.tasks) {
+        const row = node('div', 'task-line');
+        row.append(node('span', '', (taskLabels[task.status] || '待核查') + ' · 尝试 ' + task.attempt +
+          ' · 决策 ' + task.pending_decisions + ' · 消息 ' + task.pending_messages +
+          (task.quota_paused && task.status !== 'quota_paused' ? ' · 额度暂停' : '') +
+          (task.cancellation_requested && task.status !== 'cancelled' ? ' · 取消处理中' : '')));
+        row.append(node('div', 'meta-path', task.task_id));
+        if (task.last_error) row.append(node('div', '', task.last_error));
+        if (task.pending_events || ['waiting_retry', 'waiting_decision', 'waiting_input', 'unknown',
+          'awaiting_review', 'rejected'].includes(task.status)) {
+          const button = node('button', '', '复制处理指令');
+          button.type = 'button';
+          button.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText('/codex 检查协同任务 ' + task.task_id + ' 的待处理事件与回执，按当前状态处理。');
+              button.textContent = '已复制';
+            } catch {
+              button.textContent = '在原 AGY 会话输入任务 ID';
+            }
+          });
+          row.append(button);
+        }
+        taskBox.append(row);
+      }
+      for (const gate of attention.gates) {
+        const card = node('div', 'task-line');
+        card.append(node('strong', '', gate.question));
+        for (const line of [gate.type, gate.context, gate.evidence, gate.impact]) {
+          if (line) card.append(node('div', '', line));
+        }
+        const controls = node('div', 'task-actions');
+        const select = node('select');
+        select.setAttribute('aria-label', '决策选项');
+        const placeholder = node('option', '', '选择方案');
+        placeholder.value = '';
+        select.append(placeholder);
+        for (const value of gate.options) {
+          const option = node('option', '', value);
+          option.value = value;
+          select.append(option);
+        }
+        if (gate.options.length) controls.append(select);
+        if (gate.recommended) card.append(node('div', '', '建议 ' + gate.recommended));
+        const approve = node('button', '', '批准');
+        const reject = node('button', '', '拒绝');
+        const status = node('span');
+        approve.type = reject.type = 'button';
+        for (const [button, decision] of [[approve, 'approve'], [reject, 'reject']]) {
+          button.addEventListener('click', async () => {
+            if (decisionSubmitting) return;
+            if (decision === 'approve' && gate.options.length && !select.value) {
+              status.textContent = '请先选择方案';
+              return;
+            }
+            decisionSubmitting = true;
+            approve.disabled = reject.disabled = true;
+            try {
+              const result = await fetch('/api/task-gate', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'x-sidecar-token': token },
+                body: JSON.stringify({ task_id: gate.task_id, gate_id: gate.gate_id, decision,
+                  option: decision === 'approve' && select.value ? select.value : undefined }),
+                signal: AbortSignal.timeout(8000),
+              });
+              const data = await result.json();
+              if (!result.ok) throw new Error(data.error || '决策提交失败');
+              status.textContent = '决定已记录';
+              attentionKey = '';
+              void refresh();
+            } catch (error) {
+              status.textContent = error.message;
+              approve.disabled = reject.disabled = false;
+            } finally {
+              decisionSubmitting = false;
+            }
+          });
+        }
+        controls.append(approve, reject, status);
+        card.append(controls);
+        taskBox.append(card);
+      }
     }
 
     function quotaLabel(minutes, index) {
@@ -556,6 +664,7 @@
       try {
         const list = await apiGet('/api/sessions', signal);
         if (seq !== fresh) return;
+        renderAttention(list.value.attention);
         const sessions = list.value.sessions || [];
         delay = sessions.some((s) => s.status === 'running') ? 1500 : 4000;
         if (!sessions.length) {
