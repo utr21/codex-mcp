@@ -1,6 +1,6 @@
 # Codex MCP 插件
 
-当前正式版本为 **v1.9.0**。[下载正式版](https://github.com/utr21/codex-mcp/releases/tag/v1.9.0)
+当前源码版本为 **v1.10.0**。[GitHub 发布列表](https://github.com/utr21/codex-mcp/releases)
 
 Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Codex CLI。你在 Antigravity 中通过 `/codex` 提出需求，Antigravity 整理任务和验收条件，Codex 在项目里排查问题、修改代码并运行测试。任务完成后，Antigravity 根据回执审阅结果。
 
@@ -41,6 +41,8 @@ Codex Live 显示待处理事件。立项时可以为单个任务指定已授权
 ## Codex Live
 
 Codex Live 将实时执行、协同任务、消息和用户决策放在四个视图中。执行页可切换会话、筛选和搜索日志。任务页可查看历史尝试、回执和验收证据。消息页按处理责任显示通知，决策页可展开方案并提交审批。 [Codex Live 使用说明](docs/codex-live.md)
+
+执行页的折叠指标显示会话累计 Token、加权缓存命中率、原生上下文占用和压缩次数。展开可查看当前轮次、最近请求用量、轮次首 Token 及工具耗时。任务详情按已核实的派发窗口显示任务和各次派发的用量。 [数据口径和兼容性](docs/model-telemetry-audit.md)
 
 侧栏只监听回环地址，页面及会话数据要求 Antigravity 注入的 UI token。读取 `CODEX_HOME` 下的 `sessions`，默认是 `~/.codex/sessions`。活动期间约每 1.6 秒检查，自适应放慢空闲和失败状态的刷新。
 
