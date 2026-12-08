@@ -285,7 +285,10 @@ async function main() {
         const quotaCheck = await confirmQuotaExhausted(result, { signal: controller.signal, binary, auth });
         if (!quotaCheck.exhausted) break;
 
-        if (managed && !result.threadId) effectsNeedCheck = true;
+        if (managed && (!result.threadId || managed.hasExternalActions())) {
+          effectsNeedCheck = true;
+          await managed.quotaPause(quotaCheck.gate);
+        }
         if (!opts.waitQuota || pauseCount >= MAX_QUOTA_PAUSES || effectsNeedCheck) {
           result.errors = [formatQuotaPausedMessage(quotaCheck.gate), ...(result.errors || [])];
           result.code = 75;

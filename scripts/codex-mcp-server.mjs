@@ -12,6 +12,7 @@ import {
   checkPreFlightQuota, confirmQuotaExhausted, formatQuotaPausedMessage,
   readCodexQuota, readQuotaAuth, readQuotaGate, waitForQuotaRecovery,
 } from './quota-guard.mjs';
+import { coordinatorTools, performTaskTool, verifyWorker, workerTools } from './task-tools.mjs';
 
 const manifest = JSON.parse(fs.readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
 const SERVER_INFO = { name: manifest.name, version: manifest.version };
@@ -47,7 +48,8 @@ function defineTool(name, description, properties, required = []) {
   return { name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } };
 }
 
-const TOOLS = [
+const workerMode = process.argv[2] === '--task-worker';
+const TOOLS = workerMode ? workerTools : [
   defineTool('codex_status', 'Check the local Codex CLI path, version and authentication without a model call.', {}),
   defineTool('codex_run', 'Run a short Codex task. Returns its reply, thread_id, Git changes and results for a supplied acceptance plan. Use the runner for long tasks.',
     {
@@ -71,6 +73,7 @@ const TOOLS = [
       title: field('string', 'Optional commit or change title.'),
       prompt: field('string', 'Custom instructions when uncommitted, base and commit are omitted.'),
     }, ['cwd']),
+  ...coordinatorTools,
 ];
 const toolsByName = new Map(TOOLS.map((tool) => [tool.name, tool]));
 
@@ -80,7 +83,9 @@ function object(value) {
 
 function validateValue(value, schema, name) {
   if (schema.type === 'array') {
-    if (!Array.isArray(value)) throw new ArgumentError(name + ' must be an array.');
+    if (!Array.isArray(value) || value.length > (schema.maxItems ?? Infinity)) {
+      throw new ArgumentError(name + ' must be an array within its item limit.');
+    }
     value.forEach((item, i) => validateValue(item, schema.items, name + '[' + i + ']'));
   } else if (schema.type === 'integer') {
     if (!Number.isSafeInteger(value) || value < schema.minimum || value > schema.maximum) {
@@ -119,6 +124,13 @@ function makeResult(id, result) {
 }
 
 async function performTool(name, args, context) {
+  if (name.startsWith('codex_task_') || name.startsWith('codex_worker_')) {
+    try {
+      return textResult(JSON.stringify(await performTaskTool(name, args, context.controller.signal), null, 2));
+    } catch (error) {
+      return textResult(error.message, true);
+    }
+  }
   let selected;
   let threadId = '';
   let reserved = false;
@@ -234,6 +246,10 @@ async function dispatch(msg, receivedAt) {
   if (params !== undefined && !object(params)) return makeError(id, -32602, 'Invalid params');
   switch (method) {
     case 'initialize':
+      if (workerMode) {
+        try { await verifyWorker(); }
+        catch (error) { return makeError(id, -32602, error.message); }
+      }
       protocol = SUPPORTED_PROTOCOLS.has(params?.protocolVersion) ? params.protocolVersion : LATEST_PROTOCOL;
       return makeResult(id, { protocolVersion: protocol, capabilities: { tools: {} }, serverInfo: SERVER_INFO });
     case 'ping':
@@ -275,6 +291,10 @@ function write(message) {
 
 async function receive(line) {
   const receivedAt = Date.now();
+  if (Buffer.byteLength(line) > 1024 * 1024) {
+    write(makeError(null, -32600, 'Request exceeds 1 MiB.'));
+    return;
+  }
   let msg;
   try { msg = JSON.parse(line); } catch {
     write(makeError(null, -32700, 'Parse error'));

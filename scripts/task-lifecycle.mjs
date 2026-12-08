@@ -161,7 +161,16 @@ export async function reconcileTask(id, key) {
   const observed = await readTask(id);
   coordinator(observed, key);
   const dispatch = observed.dispatch;
-  if (!dispatch?.owner || dispatch.settledAt) return observed;
+  if (!dispatch?.owner || dispatch.settledAt) {
+    if (observed.status !== 'waiting_input' || !taskBlockers(observed).expiredQuestion) return observed;
+    return updateTask(id, (task) => {
+      coordinator(task, key);
+      if (task.status !== 'waiting_input' || !task.dispatch?.settledAt || !taskBlockers(task).expiredQuestion) return null;
+      task.lastError = '阻塞问题已过期，任务没有继续。';
+      transition(task, 'failed', task.lastError, 'task_failed');
+      return task;
+    });
+  }
   const owner = await observeProcess(dispatch.owner);
   if (owner === 'alive') return observed;
   const child = await observeProcess(dispatch.child);
@@ -179,12 +188,13 @@ export async function reconcileTask(id, key) {
     task.dispatch.boundary = 'check_effects';
     task.quotaPaused = false;
     task.lastError = '原执行进程已退出，需要检查此前的外部副作用。';
+    const blockers = taskBlockers(task);
     if (task.cancelAt) {
       transition(task, 'cancelled', '已确认原进程退出并保留取消请求', 'task_cancelled');
-    } else if (taskBlockers(task).decisions.length || taskBlockers(task).questions.length) {
+    } else if (blockers.decisions.length || blockers.questions.length) {
       event(task, 'task_recovery_failed', { reason: task.lastError });
-    } else if (taskBlockers(task).denied) {
-      transition(task, 'failed', '阻塞决策未获批准', 'task_failed');
+    } else if (blockers.denied || blockers.expiredQuestion) {
+      transition(task, 'failed', '阻塞决策未获批准或回复已过期', 'task_failed');
     } else {
       transition(task, 'waiting_retry', task.lastError, 'task_recovery_failed');
     }
@@ -206,6 +216,7 @@ export async function reserveDispatch(id, key, operationId, { resume = false, ev
     if (previousOp && (task.dispatch?.id !== previousOp.dispatchId || task.dispatch.owner || task.dispatch.settledAt)) return null;
     if (task.cancelAt || CLOSED.has(task.status)) throw new TaskError('该任务已结束或取消。');
     if (previousOp) {
+      if (Date.now() - task.dispatch.reservedAt < LAUNCH_WINDOW_MS) return null;
       task.dispatch.keyHash = digest(newKey);
       task.dispatch.reservedAt = Date.now();
       return task;
@@ -261,10 +272,12 @@ export async function claimDispatch(id, dispatchId, key, owner, workerKey) {
   });
 }
 
-export async function reviewTask(id, key, accepted, evidence) {
+export async function reviewTask(id, key, accepted, evidence, dispatchId) {
   const finding = safeText(evidence, 'evidence', 4_096, { secrets: [key] });
+  uuid(dispatchId, 'dispatch_id');
   return updateTask(id, (task) => {
     coordinator(task, key);
+    if (task.receipt?.dispatchId !== dispatchId) throw new TaskError('验收必须关联当前回执的执行尝试。');
     if (task.review?.evidence === finding && task.review.accepted === accepted &&
         ['accepted', 'rejected'].includes(task.status)) return null;
     if (task.status !== 'awaiting_review' || !task.receipt || task.cancelAt) throw new TaskError('没有可验收的执行回执。');

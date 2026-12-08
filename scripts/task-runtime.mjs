@@ -97,6 +97,7 @@ export async function attachTaskRunner(taskId, dispatchId) {
   let launchStarted = false;
   let childRecorded = false;
   let resultObserved = false;
+  let externalActions = false;
 
   const update = (change) => updateTask(taskId, (task) => change(task, dispatchOwned(task, dispatchId)));
 
@@ -110,7 +111,7 @@ export async function attachTaskRunner(taskId, dispatchId) {
         return;
       }
       const { decisions, questions, denied, expiredQuestion } = taskBlockers(task);
-      if (!inflight.size && (decisions.length || questions.length || denied || expiredQuestion)) {
+      if (!inflight.size && (task.dispatch.pause || decisions.length || questions.length || denied || expiredQuestion)) {
         controller.abort(new Error('任务到达等待决策或回复的安全停止点。'));
       }
     })().catch((error) => {
@@ -154,7 +155,9 @@ export async function attachTaskRunner(taskId, dispatchId) {
         });
       }
       const { item } = message;
-      if (!item?.id || !['command_execution', 'mcp_tool_call'].includes(item.type) || item.server === WORKER_SERVER) return;
+      if (!item?.id || !['command_execution', 'mcp_tool_call', 'file_change'].includes(item.type) ||
+          item.type === 'mcp_tool_call' && item.server === WORKER_SERVER) return;
+      if (item.type !== 'file_change') externalActions = true;
       if (message.type === 'item.started' || message.type === 'item.updated' && item.status === 'in_progress') {
         inflight.add(item.id);
       } else if (message.type === 'item.completed') {
@@ -179,6 +182,7 @@ export async function attachTaskRunner(taskId, dispatchId) {
       launchStarted = true;
       childRecorded = false;
       resultObserved = false;
+      externalActions = false;
       inflight.clear();
     },
     async onChild(pid) {
@@ -206,6 +210,7 @@ export async function attachTaskRunner(taskId, dispatchId) {
       });
       return !uncertain;
     },
+    hasExternalActions() { return externalActions; },
     async quotaPause(gate) {
       await update((task) => {
         if (task.cancelAt) throw new TaskError('用户已取消任务。');
@@ -249,8 +254,10 @@ export async function attachTaskRunner(taskId, dispatchId) {
           transition(task, 'failed', task.lastError, 'task_failed');
         } else if (blockers.decisions.length || blockers.questions.length) {
           transition(task, blockers.decisions.length ? 'waiting_decision' : 'waiting_input', '本轮已在安全边界结束');
+        } else if (dispatch.pause) {
+          transition(task, 'waiting_retry', '已收到回复，本轮已结束，可主动恢复');
         } else if (effectsNeedCheck) {
-          task.lastError = '需先核查原执行的外部副作用。';
+          task.lastError = '请先核查原执行的外部副作用。恢复前会重新检查额度。';
           transition(task, 'waiting_retry', task.lastError, 'task_recovery_failed');
         } else if (!result.failed && result.code === 0 && result.turnCompleted && threadId) {
           transition(task, 'awaiting_review', '已观察到模型轮次完成和 CLI 退出，回执已入库', 'task_completed',
