@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { prepareTask, normalizeSandbox, EFFORTS, clipText } from './codex-exec.mjs';
-import { processAlive } from './session-activity.mjs';
+import { processAlive, THREAD_ID } from './session-activity.mjs';
 import { observeProcess } from './process-identity.mjs';
 import {
   REQUEST_ID, TaskError, canonicalDirectory, digest, matchesSecret, readTask, redact, safeText, updateTask,
@@ -95,6 +95,11 @@ export function taskSummary(task, now = Date.now()) {
     pending_events: task.events.filter((entry) => entry.deliveryStatus === 'pending').length,
     cancellation_requested: !!task.cancelAt,
     receipt_available: !!task.receipt, acceptance_evidence: task.acceptanceEvidence || null,
+    ...(task.wakeConversationId && { completion_wake: {
+      status: task.completionWake?.status || 'pending', event_id: task.completionWake?.eventId || null,
+      dispatch_id: task.completionWake?.dispatchId || null, exit_code: task.completionWake?.exitCode ?? null,
+      reason: task.completionWake?.reason || null,
+    } }),
     last_error: activeError || null, checkpoint,
   };
 }
@@ -113,7 +118,12 @@ export async function newTask(args) {
   if (!Number.isInteger(timeoutSec) || timeoutSec < 30 || timeoutSec > 86_400) throw new TaskError('无效任务时限。');
   const options = { prompt: prepared.prompt, acceptance: prepared.acceptance, model, effort, timeoutSec,
     sandbox: normalizeSandbox(args.sandbox), cwd };
-  const configHash = digest(JSON.stringify({ options, runId: args.run_id, parent: args.parent_task_id }));
+  const target = args.wake_conversation_id;
+  if (target !== undefined && (typeof target !== 'string' || !THREAD_ID.test(target))) {
+    throw new TaskError('wake_conversation_id 必须是已授权的原 Antigravity 对话 UUID。');
+  }
+  const wakeConversationId = target?.toLowerCase();
+  const configHash = digest(JSON.stringify({ options, runId: args.run_id, parent: args.parent_task_id, wakeConversationId }));
   const runId = args.run_id === undefined ? randomUUID() : uuid(args.run_id, 'run_id');
   if (args.parent_task_id) {
     const parent = await readTask(args.parent_task_id);
@@ -131,6 +141,7 @@ export async function newTask(args) {
       parentTaskId: args.parent_task_id || null, createdAt: Date.now(), status: 'queued',
       attempt: 0, reworks: 0, operations: [], threadId: '', dispatch: null,
       messages: [], gates: [], events: [], receipts: [], receipt: null, lastError: '', quotaPaused: false,
+      ...(wakeConversationId && { wakeConversationId }),
     };
     event(task, 'task_created', { to: 'queued', reason: '任务已持久化' }, { acknowledged: true });
     return task;

@@ -307,6 +307,93 @@ async function sidecar(t, env) {
   return { address, token };
 }
 
+async function fakeAgentApi(c, exitCode = 0) {
+  const wakeTrace = path.join(c.cwd, 'wake.jsonl');
+  const script = path.join(c.cwd, 'agentapi.mjs');
+  await fs.writeFile(script, [
+    "import { appendFileSync } from 'node:fs';",
+    "appendFileSync(process.env.TEST_WAKE_TRACE, JSON.stringify(process.argv.slice(2)) + '\\n');",
+    'process.exitCode = ' + exitCode + ';',
+  ].join('\n'));
+  if (process.platform !== 'win32') {
+    await fs.writeFile(path.join(c.cwd, 'agentapi'),
+      '#!/bin/sh\nexec "$TEST_CODEX_NODE" "$TEST_CODEX_SCRIPT" agentapi "$@"\n', { mode: 0o700 });
+  }
+  const env = { ...c.env,
+    PATH: c.cwd + path.delimiter + c.env.PATH,
+    TEST_CODEX_SCRIPT: script,
+    TEST_WAKE_TRACE: wakeTrace,
+    ANTIGRAVITY_LS_ADDRESS: 'fixture',
+    ANTIGRAVITY_CSRF_TOKEN: 'fixture',
+    ANTIGRAVITY_AGENTAPI_EXE: binary,
+  };
+  const calls = async () => (await fs.readFile(wakeTrace, 'utf8').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  })).split('\n').filter(Boolean).map(JSON.parse);
+  return { env, calls };
+}
+
+test('完成后只向指定 AGY 原对话投递一次，任务保留待验收和待确认状态', async (t) => {
+  const c = await makeCase(t);
+  const fake = await fakeAgentApi(c);
+  await Promise.all([sidecar(t, fake.env), sidecar(t, fake.env)]);
+  const recipient = randomUUID();
+  const optIn = { wake_conversation_id: recipient };
+  const invalid = await c.client.raw('codex_task_create', {
+    cwd: c.cwd, request_key: randomUUID(), prompt: 'quick', wake_conversation_id: recipient + '&',
+  });
+  assert.equal(invalid.isError, true);
+  const task = await c.create('quick', optIn);
+  const manual = await c.create('quick');
+  await Promise.all([control(c.client, task, 'start'), control(c.client, manual, 'start')]);
+  await status(c.client, manual, 'awaiting_review');
+  const done = await poll(() => c.client.tool('codex_task_status', task),
+    (entry) => entry.completion_wake?.status === 'sent');
+  assert.equal(done.status, 'awaiting_review');
+  assert.equal(done.verification, null);
+  assert.equal(done.completion_wake.dispatch_id, done.receipt.dispatchId);
+  assert.equal(done.completion_wake.exit_code, 0);
+  const events = await c.client.tool('codex_task_inbox', { ...task, channel: 'events' });
+  const event = events.find((entry) => entry.id === done.completion_wake.event_id);
+  assert.equal(event.type, 'task_completed');
+  assert.equal(event.deliveryStatus, 'pending');
+  const calls = await fake.calls();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 3), ['agentapi', 'send-message', recipient]);
+  assert(calls[0][3].includes(task.task_id));
+  assert(calls[0][3].includes(event.id));
+  assert(calls[0][3].includes(done.receipt.dispatchId));
+  assert(!calls[0][3].includes(task.request_key));
+  const accepted = await control(c.client, task, 'accept', {
+    dispatch_id: done.receipt.dispatchId, evidence: '独立核对只读任务的回执和工作目录。',
+  });
+  assert.equal(accepted.status, 'accepted');
+  assert.equal((await fake.calls()).length, 1);
+});
+
+test('侧栏重新启动后处理离线期间的完成事件，投递失败仍可手动验收', async (t) => {
+  const c = await makeCase(t);
+  const fake = await fakeAgentApi(c, 13);
+  const task = await c.create('quick', { wake_conversation_id: randomUUID() });
+  await control(c.client, task, 'start');
+  const before = await status(c.client, task, 'awaiting_review');
+  assert.equal(before.completion_wake.status, 'pending');
+  await sidecar(t, fake.env);
+  const done = await poll(() => c.client.tool('codex_task_status', task),
+    (entry) => entry.completion_wake?.status === 'failed');
+  assert.equal(done.completion_wake.exit_code, 13);
+  assert.equal(done.status, 'awaiting_review');
+  const events = await c.client.tool('codex_task_inbox', { ...task, channel: 'events' });
+  assert(events.some((entry) => entry.id === done.completion_wake.event_id && entry.deliveryStatus === 'pending'));
+  await sidecar(t, fake.env);
+  const accepted = await control(c.client, task, 'accept', {
+    dispatch_id: done.receipt.dispatchId, evidence: '使用手动入口核对实际执行证据。',
+  });
+  assert.equal(accepted.status, 'accepted');
+  assert.equal((await fake.calls()).length, 1);
+});
+
 test('用户级决策必须走有鉴权的侧栏，并可拒绝使原任务停止', async (t) => {
   const c = await makeCase(t);
   const task = await c.create('USER_GATE');

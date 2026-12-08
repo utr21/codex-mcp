@@ -34,6 +34,7 @@ export const coordinatorTools = [
     reasoning_effort: text('Codex reasoning effort.', EFFORTS), timeout_sec: int('Active execution limit.', 30, 86_400),
     acceptance: { type: 'object', description: 'Verification commands and artifacts.' },
     run_id: uuidText, parent_task_id: scope.task_id, parent_request_key: scope.request_key,
+    wake_conversation_id: text('Opt in to one completion notification for this task. Supply only the UUID of the original Antigravity chat authorized by the user.'),
   }, ['cwd', 'prompt', 'request_key']),
   tool('codex_task_status', 'Read task state, check for an orphaned runner and retrieve its receipt.', scope, scoped),
   tool('codex_task_list', 'List recent task summaries scoped to one project directory.', {

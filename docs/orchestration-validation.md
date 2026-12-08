@@ -1,5 +1,29 @@
 # 协同任务验收报告
 
+## v1.8.0-beta.3
+
+Windows 本地协同测试 16 项通过，历史回归 27 项通过。模拟的两个侧栏进程对同一完成事件只投递一次，保留验收状态和待确认事件。另测侧栏启动时发现已入库的完成事件，以及宿主命令失败后原任务可手动验收。
+
+在 Antigravity 2.38.0 中，从另一聊天以普通 `agentapi send-message` 投递单次标记。原空闲聊天出现外部 Agent 消息，自行开启新一轮并回复了测试标记。普通模式唤醒原聊天通过。beta.3 的 Windows 发送依赖宿主提供的原生 Agent API 路径及已授权消息环境。插件自动投递、实际启动新一轮和独立验收的整条链路待实机验证。
+
+### AGY 实机验收提示词
+
+安装并重载 beta.3 的 MCP 和 Codex Live 后，把下列文字粘贴到要被唤醒的测试聊天，填入该聊天的 UUID。
+
+```text
+请在当前 AGY 聊天做一次 Codex MCP v1.8.0-beta.3 自动唤醒和独立验收测试。
+我授权这一个测试任务完成后向当前聊天投递一次。当前聊天 UUID 为 <填入当前聊天 UUID>。
+核对已加载 codex_task_create 的 wake_conversation_id 参数和 Codex 额度。
+用独立临时目录和 read-only、low 立项，wake_conversation_id 填上面的 UUID。
+任务要求 Codex 在目录内执行下面的命令并回报实测输出。验收计划包含同一命令。
+node -e "setTimeout(() => console.log('AGY-WAKE-BETA3-CHECK'), 12000)"
+用 start 派发，简短返回 task_id 后立即结束本轮，保持聊天空闲。
+等插件的完成通知触发新一轮。在新一轮查阅原任务的 task_completed 和执行回执，
+独立运行验收命令并核对输出及退出码。通过后以同一 dispatch_id 记录 accept，
+确认完成事件，并汇报 task_id、事件 ID、dispatch_id、独立核查证据和最终状态。
+本轮只派发一次，后续由完成通知触发处理。
+```
+
 ## v1.8.0-beta.2 本地回归
 
 Windows 上运行 `node --test test/orchestration.test.mjs`，14 项协同测试通过。27 项历史回归也全部通过。新增用例分别验证启动和恢复时目录缺失会直接报告原路径，任务保持原派发和尝试次数，补回目录后可用同一请求继续。恢复用例核对旧错误可从事件追溯，当前状态在成功取得执行权后清除该错误。套件结束后按进程创建标识核查 69 个夹具进程，存活数为 0。

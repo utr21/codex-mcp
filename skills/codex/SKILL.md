@@ -52,7 +52,9 @@ description: >-
 收到侧栏提示或用户要求处理时，调用 `codex_task_inbox` 读取消息、`codex_task_status` 读取状态和回执。技术决策由 AGY 在授权范围内处理，用户级决策由用户在侧栏确认。收到有效答复并确认已到停止边界后，用 `resume` 续跑。恢复时按检查点先核对副作用。处理后确认消息和事件 ID。
 收到已有 `task_id` 时先查该任务。用原聊天中的 `request_key` 获取完整回执和待处理消息。
 
-当状态为 `awaiting_review` 时，按回执和实际证据独立验收。以回执的 `dispatch_id` 提交 `accept` 或 `reject`。验收失败时用原任务提交缺陷单，最多三次返工。原聊天通过用户提交处理指令继续。
+仅在用户授权完成后自动唤醒且给出原 AGY 聊天 UUID 时，立项传 `wake_conversation_id`。派发后结束本轮，等 Codex Live 投递一次完成通知。收到通知后按原授权查询同一任务。需要手动续接时可用侧栏处理指令。
+
+当状态为 `awaiting_review` 时，按回执和实际证据独立验收。以回执的 `dispatch_id` 提交 `accept` 或 `reject`。验收失败时用原任务提交缺陷单，最多三次返工。
 
 ## 通道 B · 短任务 MCP
 

@@ -8,6 +8,7 @@ import { listRecentSessions, findSessionById } from './session-parser.mjs';
 import { taskSummary } from '../../scripts/task-lifecycle.mjs';
 import { resolveDecision } from '../../scripts/task-gates.mjs';
 import { listTaskRecords, TaskError } from '../../scripts/task-store.mjs';
+import { startTaskWake } from './task-wake.mjs';
 
 const port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.CODEX_LIVE_PORT);
 const token = Buffer.from(process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '');
@@ -156,14 +157,21 @@ async function start() {
       else res.destroy();
     });
   });
+  const wakeController = new AbortController();
   server.on('error', (error) => {
     console.error('[codex-live] ' + error.message);
     process.exitCode = 1;
   });
   server.listen(port, LOOPBACK, () => {
     console.log('[codex-live] listening on http://' + LOOPBACK + ':' + port);
+    void startTaskWake(wakeController.signal).catch((error) => {
+      if (!wakeController.signal.aborted) console.error('[codex-live] 无法监听协同任务完成事件：' + error.message);
+    });
   });
-  const shutdown = () => server.close();
+  const shutdown = () => {
+    wakeController.abort();
+    server.close();
+  };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
 }

@@ -1,6 +1,6 @@
 # Codex MCP 插件
 
-当前开发版本为 **v1.8.0-beta.2**。
+当前开发版本为 **v1.8.0-beta.3**。
 
 Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Codex CLI。你在 Antigravity 中通过 `/codex` 提出需求，Antigravity 整理任务和验收条件，Codex 在项目里排查问题、修改代码并运行测试。任务完成后，Antigravity 根据回执审阅结果。
 
@@ -25,7 +25,7 @@ Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Co
 
 运行需要 Node.js 20.17.0 或更新版本、可用的本机 Codex CLI，以及已加载的插件 MCP 和 Codex Live。需要本人授权的决策可以在 Codex Live 处理。任务执行完成后，AGY 可依据退出状态、Git 改动和验收回执独立记录验收结果。
 
-Codex Live 显示待处理事件。当前预发布版采用手动恢复入口，可从侧栏复制处理指令并在原 AGY 聊天提交。真实 Antigravity 原会话自动唤醒仍待宿主验收。短任务继续使用 `codex_run`、`codex_reply` 和 `codex_review`。[配置、升级与工具示例](docs/orchestration.md)
+Codex Live 显示待处理事件。立项时可以为单个任务指定已授权的原 AGY 聊天，在 Codex 完成后尝试自动唤醒一次。真实宿主已验证普通消息可唤醒原聊天，插件投递到独立验收的完整链路待宿主验收。也可从侧栏复制处理指令以继续。[配置、升级与工具示例](docs/orchestration.md)
 
 ## 运行通道
 
