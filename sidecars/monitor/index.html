@@ -39,15 +39,34 @@
   </header>
   <main id="content" class="content">
     <section id="execution" class="panel" role="tabpanel" aria-labelledby="tab-execution">
-      <div id="metaBox" class="execution-summary"><div class="empty">等待会话数据</div></div>
-      <details id="runtimeDetails" class="runtime-details" hidden>
-        <summary aria-label="模型运行指标">
-          <span id="runtimeSummary" class="runtime-summary"></span>
-        </summary>
-        <div id="runtimeContent" class="runtime-content"></div>
-      </details>
+      <div id="executionOverview">
+        <div id="metaBox" class="execution-summary"><div class="empty">等待会话数据</div></div>
+        <section id="runtimeDetails" class="runtime-details" aria-label="模型运行指标" hidden>
+          <div class="runtime-controls">
+            <div class="runtime-line" id="runtimeUsageLine">
+              <button type="button" id="runtimeTokenToggle" aria-expanded="false" aria-controls="runtimeToken" hidden></button>
+              <button type="button" id="runtimeCacheToggle" class="cache-value" aria-expanded="false" aria-controls="runtimeCache" hidden></button>
+              <button type="button" id="runtimeContextToggle" aria-expanded="false" aria-controls="runtimeContext" hidden></button>
+            </div>
+            <div class="runtime-line" id="runtimePerformanceLine">
+              <button type="button" id="runtimePerformanceToggle" aria-expanded="false" aria-controls="runtimePerformance" hidden></button>
+              <span id="runtimeCompactions" class="muted" hidden></span>
+            </div>
+          </div>
+          <div id="runtimeToken" class="runtime-content" hidden></div>
+          <div id="runtimeCache" class="runtime-content" hidden></div>
+          <div id="runtimeContext" class="runtime-content" hidden></div>
+          <div id="runtimePerformance" class="runtime-content" hidden></div>
+        </section>
+      </div>
       <section aria-label="执行日志" class="timeline-section">
-        <div class="section-heading"><h2>执行日志</h2><button type="button" id="orderBtn" title="日志顺序">最新在后</button></div>
+        <div class="section-heading">
+          <h2>执行日志</h2>
+          <div class="timeline-actions">
+            <button type="button" id="overviewToggle" aria-expanded="true" aria-controls="executionOverview">隐藏摘要</button>
+            <button type="button" id="orderBtn" title="日志顺序">最新在后</button>
+          </div>
+        </div>
         <div class="timeline-tools">
           <div id="logFilters" class="filters" role="group" aria-label="日志分类">
             <button type="button" aria-pressed="true" data-kind="all">全部</button>

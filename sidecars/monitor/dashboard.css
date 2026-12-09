@@ -141,13 +141,12 @@ details[open] > summary { margin-bottom: 6px; }
 .metric-row { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); border-block: 1px solid var(--border); background: var(--surface); }
 .execution-summary .metric-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .runtime-details { min-width: 0; border-bottom: 1px solid var(--border); }
-.runtime-details > summary { display: flex; align-items: center; gap: 8px; padding: 5px 8px; list-style: none; cursor: pointer; }
-.runtime-details > summary::-webkit-details-marker { display: none; }
-.runtime-details > summary::after { margin-left: auto; content: '▸'; }
-.runtime-details[open] > summary::after { content: '▾'; }
-.runtime-summary { display: grid; gap: 2px; min-width: 0; }
-.runtime-line { display: flex; flex-wrap: wrap; gap: 0 9px; min-width: 0; }
-.runtime-line > span { white-space: nowrap; }
+.runtime-controls { display: grid; gap: 2px; padding: 5px 8px; }
+.runtime-line { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 5px; min-width: 0; }
+.runtime-line button { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; white-space: nowrap; }
+.runtime-line button::after { content: '▸'; }
+.runtime-line button[aria-expanded="true"] { background: var(--inset); }
+.runtime-line button[aria-expanded="true"]::after { content: '▾'; }
 .runtime-line .cache-value { color: var(--accent); }
 .runtime-line .warn-text { color: var(--alert); }
 .runtime-content { padding: 0 8px 7px; }
@@ -155,7 +154,6 @@ details[open] > summary { margin-bottom: 6px; }
 .runtime-group h3 { margin: 0 0 3px; }
 .runtime-values { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 9px; margin: 0; }
 .runtime-values dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.runtime-scope { display: block; margin: 5px 0 2px; }
 .metric { min-width: 0; padding: 4px 6px; }
 .metric + .metric { border-left: 1px solid var(--border); }
 .metric .value { font: 650 12px/1.25 var(--mono); display: block; overflow-wrap: anywhere; }
@@ -168,6 +166,7 @@ details[open] > summary { margin-bottom: 6px; }
 .timeline-section { padding-top: 8px; min-width: 0; }
 .section-heading { justify-content: space-between; margin-bottom: 6px; }
 .section-heading button { font-size: 11px; min-height: 23px; }
+.timeline-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .timeline-tools { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .timeline-tools input { min-width: min(100%, 130px); flex: 1 1 130px; min-height: 26px; font-size: 11px; }
 .filters { display: flex; flex-wrap: wrap; gap: 3px; }

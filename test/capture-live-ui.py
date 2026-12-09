@@ -227,14 +227,31 @@ def exercise(page, origin, token, temp, output):
     html = urllib.request.urlopen(origin + '/?token=' + token, timeout=2)
     assert "script-src 'nonce-" in html.headers['Content-Security-Policy']
     html.close()
-    runtime_ready = page.eval("!!document.querySelector('#runtimeDetails')")
+    runtime_ready = page.eval("!!document.querySelector('#runtimeCacheToggle')")
     if runtime_ready:
-        until(lambda: page.eval("document.querySelector('#runtimeSummary').textContent.includes('80.3%')"))
-        assert page.eval("!document.querySelector('#runtimeDetails').open")
-        assert page.eval("document.querySelector('#runtimeSummary').textContent.includes('64.0%')")
+        until(lambda: page.eval("document.querySelector('#runtimeCacheToggle').textContent.includes('80.3%')"))
+        assert page.eval("document.querySelector('#runtimeCache').hidden && document.querySelector('#runtimeContext').hidden")
+        assert page.eval("document.querySelector('#runtimeContextToggle').textContent.includes('64.0%')")
         page.save(output / 'runtime-collapsed-360-light.png')
-        click(page, '#runtimeDetails summary')
-        until(lambda: page.eval("document.querySelector('#runtimeContent').textContent.includes('其中推理150')"))
+        click(page, '#runtimeCacheToggle')
+        assert page.eval("!document.querySelector('#runtimeCache').hidden && document.querySelector('#runtimeContext').hidden")
+        assert page.eval("document.querySelector('#runtimeCache').textContent.includes('缓存写入0')")
+        assert page.eval("!document.querySelector('#runtimeCache').textContent.includes('有效容量')")
+        click(page, '#runtimeContextToggle')
+        assert page.eval("!document.querySelector('#runtimeContext').hidden && !document.querySelector('#runtimeCache').hidden")
+        assert page.eval("document.querySelector('#runtimeContext').textContent.includes('有效容量32,000')")
+        click(page, '#runtimeCacheToggle')
+        assert page.eval("document.querySelector('#runtimeCache').hidden && !document.querySelector('#runtimeContext').hidden")
+        page.save(output / 'runtime-context-only-360-light.png')
+        click(page, '#runtimeContextToggle')
+        click(page, '#runtimeCacheToggle')
+        page.save(output / 'runtime-cache-only-360-light.png')
+        click(page, '#runtimeContextToggle')
+        click(page, '#runtimeTokenToggle')
+        click(page, '#runtimePerformanceToggle')
+        until(lambda: page.eval("document.querySelector('#runtimeToken').textContent.includes('其中推理150')"))
+        until(lambda: page.eval("document.querySelector('#runtimePerformance').textContent.includes('完成通知已发送')"))
+        assert page.eval("!/宿主回执缺失|未提供完整|生成速度|未记录|未知/.test(document.querySelector('#runtimeDetails').innerText)")
         for theme in ('light', 'dark'):
             for width in (280, 320, 360, 420, 480, 640):
                 page.size(width, theme)
@@ -243,9 +260,24 @@ def exercise(page, origin, token, temp, output):
                 if width in (280, 360, 640):
                     page.save(output / f'runtime-expanded-{width}-{theme}.png')
         click(page, '#refreshBtn')
-        assert page.eval("document.querySelector('#runtimeDetails').open")
+        assert page.eval("!document.querySelector('#runtimeCache').hidden && !document.querySelector('#runtimeContext').hidden")
         assert not (temp / 'rpc.jsonl').exists(), '模型指标刷新触发了额度 RPC'
-        click(page, '#runtimeDetails summary')
+        for section in ('Token', 'Cache', 'Context', 'Performance'):
+            click(page, '#runtime' + section + 'Toggle')
+        page.size(360, 'light')
+        fill(page, '#theme', 'light', 'change')
+        page.eval("document.querySelector('#content').scrollTop = 0")
+        heading_before = page.eval("document.querySelector('.timeline-section h2').getBoundingClientRect().top")
+        click(page, '#overviewToggle')
+        assert page.eval("document.querySelector('#executionOverview').hidden && document.querySelector('#overviewToggle').textContent === '显示摘要'")
+        assert heading_before - page.eval("document.querySelector('.timeline-section h2').getBoundingClientRect().top") > 80
+        no_overflow(page)
+        page.save(output / 'execution-overview-hidden-360-light.png')
+        page.call('Page.reload')
+        until(lambda: page.eval("document.querySelector('#executionOverview')?.hidden && !!document.querySelector('#timeline .log')"))
+        click(page, '#overviewToggle')
+        assert page.eval("!document.querySelector('#executionOverview').hidden && document.querySelector('#overviewToggle').textContent === '隐藏摘要'")
+        assert not (temp / 'rpc.jsonl').exists(), '切换或恢复执行摘要触发了额度 RPC'
         for invalid in ('/api/task?id=../invalid&runtime=1', '/api/task?id=' + DECISION_TASK + '&runtime=2'):
             try:
                 fetch(origin + invalid, {'x-sidecar-token': token})
