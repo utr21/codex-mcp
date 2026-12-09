@@ -313,6 +313,15 @@ def exercise(page, origin, token, temp, output):
     click(page, '#copyIdBtn')
     until(lambda: page.eval(f"window.copied === '{THREAD}'"))
     fill(page, '#logSearch', '')
+    assert page.eval("document.querySelector('#orderBtn').textContent === '最新在前'")
+    log_order = "[...document.querySelectorAll('#timeline .log')].map(row => Number(row.dataset.key.split(':')[0]))"
+    steps = page.eval(log_order)
+    assert len(steps) > 1 and steps == sorted(steps, reverse=True)
+    click(page, '#orderBtn')
+    assert page.eval("document.querySelector('#orderBtn').textContent === '最新在后'")
+    assert page.eval(log_order) == steps[::-1]
+    page.call('Page.reload')
+    until(lambda: page.eval("document.querySelector('#orderBtn')?.textContent === '最新在后'") and page.eval(log_order) == steps[::-1])
     click(page, '#orderBtn')
     assert page.eval("document.querySelector('#orderBtn').textContent === '最新在前'")
     click(page, '#tab-tasks')
@@ -413,7 +422,7 @@ def inspect_logs(page, root, temp, sizes):
             fill(page, '#logSearch', 'HISTORY-NEEDLE')
             until(lambda: page.eval("document.querySelector('#logNotice').textContent.includes('1 条')"))
             fill(page, '#logSearch', '')
-            page.eval("document.querySelector('#content').scrollTop = document.querySelector('#content').scrollHeight")
+            page.eval("document.querySelector('#content').scrollTop = 0")
             until(lambda: page.eval("closeToLatest() && following"))
             filepath = next((case / 'home/sessions').glob('*.jsonl'))
             with filepath.open('ab') as log:
@@ -421,7 +430,7 @@ def inspect_logs(page, root, temp, sizes):
                     item = dict(type='AgentMessage', content=[dict(text=f'持续追加日志 {offset}')])
                     log.write((json.dumps(dict(type='event_msg', timestamp='2026-12-08T12:00:00Z',
                                                payload=dict(type='item_completed', item=item))) + '\n').encode())
-            until(lambda: page.eval("document.querySelector('#timeline').textContent.includes('持续追加日志 35')"))
+            until(lambda: page.eval("document.querySelector('#timeline .log')?.textContent.includes('持续追加日志 35')"))
             assert page.eval("closeToLatest()")
             page.eval("document.querySelector('#content').scrollTop = 100")
             until(lambda: page.eval("!following"))

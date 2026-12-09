@@ -194,7 +194,7 @@ let restoreScroll = scrollBefore > 0;
 let overviewVisible = preference('execution-overview') !== 'false';
 let following = !restoreScroll;
 let frozen;
-let reverseOrder = preference('newest-first') === 'true';
+let reverseOrder = preference('newest-first') !== 'false';
 let logKind = ['commentary', 'command', 'file', 'error', 'command_tools', 'key'].includes(preference('filter')) ? preference('filter') : 'all';
 let logQuery = '';
 let logPage = [];
