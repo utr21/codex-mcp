@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { conversationId } from '../../scripts/conversation-origin.mjs';
 import { readSessionActivity } from '../../scripts/session-activity.mjs';
+import { executionTitle } from '../../scripts/execution-title.mjs';
+import { readInitialSessionTitle } from './session-parser.mjs';
 
 const LOG_NAME = /^task-\d{1,12}\.log$/;
-const START = /^\[(?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d\] 🚀 启动 Codex \(codex-cli [^()\r\n]{1,60}\) \| 模式=(run|reply|review) \| 模型=(.*?) \| 沙箱=(?:read-only|workspace-write|danger-full-access)(?: \| thread_id=[\da-f-]{36})?$/i;
+const START = /^\[(?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d\] 🚀 启动 Codex \(codex-cli [^()\r\n]{1,60}\) \| 模式=(run|reply|review) \| 模型=(.*?)(?: \| 档位=[a-z]+)? \| 沙箱=(?:read-only|workspace-write|danger-full-access)(?: \| thread_id=[\da-f-]{36})?$/i;
 const STEP = /^\[((?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d)\] (\S+) (.+)$/;
 const THREAD = /^\[\d\d:\d\d:\d\d\] 🧵 会话已建立 thread_id=([a-f0-9-]{36})$/i;
 const MAX_BYTES = 256 * 1024;
@@ -42,14 +44,20 @@ function header(lines) {
   const start = START.exec(lines[0]?.replace(/^\uFEFF/, '') || '');
   if (!start) return null;
   const ids = new Set();
+  let title = '';
+  let progress = '';
   for (const line of lines.slice(1)) {
     if (line === '=== CODEX FINAL RESULT ===') break;
     if (/^\[\d\d:\d\d:\d\d\] 📌 Codex Live execution_id=[\da-f-]{36}$/i.test(line)) return null;
     const match = THREAD.exec(line);
     if (match) ids.add(conversationId(match[1]));
+    const currentTitle = /^\[\d\d:\d\d:\d\d\] 🏷️? 本次任务：(.+)$/.exec(line);
+    if (currentTitle && !ids.size && !title) title = currentTitle[1];
+    const currentProgress = /^\[\d\d:\d\d:\d\d\] 💬 步骤 #\d+ 阶段播报: (.+)$/.exec(line);
+    if (currentProgress && !progress) progress = currentProgress[1];
   }
   const id = ids.size === 1 ? [...ids][0] : null;
-  return id ? { id, model: start[2].slice(0, HEADER_CHARS) } : null;
+  return id ? { id, model: start[2].slice(0, HEADER_CHARS), mode: start[1], title, progress } : null;
 }
 
 function finish(lines) {
@@ -93,8 +101,9 @@ async function readLog(origin, dir, name) {
         }
         const ended = finish(lines);
         const launch = stat.birthtimeMs || stat.mtimeMs;
+        const taskNumber = name.slice(5, -4);
         const base = { id: executionId(origin, name), thread_id: info.id, task_id: null, origin_conversation_id: origin,
-          model: info.model, promptPreview: 'AGY 后台任务 ' + name.slice(5, -4), source: 'agy-runner-log',
+          model: info.model, title: info.title, mode: info.mode, progress: info.progress, taskNumber, source: 'agy-runner-log',
           status: ended?.status || 'unknown', startedAt: launch, updatedAt: stat.mtimeMs, receipt: ended?.receipt || '',
           revision: stamp, truncated: tailStart > 0 };
         // Only keep recent parsed entries. Full native thread data is separate
@@ -141,6 +150,14 @@ function withStatus(record, activity) {
   return { ...record, status: 'running' };
 }
 
+async function forDisplay(record, activity) {
+  if (!record) return null;
+  const { mode, title, progress, ...visible } = withStatus(record, activity);
+  const initialTitle = !title && mode === 'run' ? await readInitialSessionTitle(record.thread_id) : '';
+  const promptPreview = title || initialTitle || executionTitle(progress) || 'AGY 后台任务 ' + record.taskNumber;
+  return { ...visible, promptPreview, revision: record.revision + ':' + promptPreview };
+}
+
 export async function agyRunnerLogs(origin, id) {
   const dir = await taskLogDirectory(origin);
   if (!dir) return id ? null : [];
@@ -152,14 +169,14 @@ export async function agyRunnerLogs(origin, id) {
   const activity = await readSessionActivity().catch(() => new Map());
   if (id) {
     const name = names.find((entry) => executionId(origin, entry) === id);
-    return name ? withStatus(await readLog(origin, dir, name), activity) : null;
+    return name ? forDisplay(await readLog(origin, dir, name), activity) : null;
   }
   const records = [];
   for (let i = 0; i < names.length; i += 8) {
-    const batch = await Promise.all(names.slice(i, i + 8).map((name) => readLog(origin, dir, name)));
+    const batch = await Promise.all(names.slice(i, i + 8).map(async (name) => forDisplay(await readLog(origin, dir, name), activity)));
     for (const record of batch) {
       if (record) {
-        const { steps, receipt, ...summary } = withStatus(record, activity);
+        const { steps, receipt, ...summary } = record;
         records.push(summary);
       }
     }

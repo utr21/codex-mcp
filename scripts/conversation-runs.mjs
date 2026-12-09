@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { finished } from 'node:stream/promises';
 import { conversationId } from './conversation-origin.mjs';
+import { executionTitle } from './execution-title.mjs';
 import { checkDirectory, processAlive } from './session-activity.mjs';
 import { redact, taskHome } from './task-store.mjs';
 
@@ -59,7 +60,7 @@ export async function openConversationRun(options) {
   const record = { id, origin_conversation_id: origin, run_id: options.runId || id,
     task_id: options.managedTaskId || null, dispatch_id: options.dispatchId || null,
     thread_id: null, resumedThreadId: conversationId(options.threadId), source: options.source, startedAt: at,
-    pid: process.pid, status: 'running', promptPreview: prompt.replace(/\s+/g, ' ').slice(0, 120) };
+    pid: process.pid, status: 'running', promptPreview: executionTitle(prompt) || 'Codex 执行' };
   let write = Promise.resolve();
   let failure;
   const stream = createWriteStream(logPath, { flags: 'wx', mode: 0o600 });

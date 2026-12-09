@@ -583,6 +583,7 @@ function renderExecution() {
     fragment.append(metrics);
     const parameters = append(node('div', 'identifiers'), identifier('会话', meta.scoped ? meta.thread_id : meta.id),
       identifier('执行', meta.scoped ? meta.id : null), identifier('任务', task?.task_id || meta.task_id),
+      identifier('AGY 后台任务', meta.taskNumber),
       identifier('目录', meta.cwd));
     if (task?.timeLimitSec) parameters.append(node('span', 'muted', '执行时限 ' + duration(task.timeLimitSec)));
     if (meta.promptFull) parameters.append(node('pre', 'prompt', meta.promptFull));

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { executionOrigin } from './conversation-origin.mjs';
+import { executionTitle } from './execution-title.mjs';
 import {
   ArgumentError, DEFAULT_SANDBOX, EFFORTS, decodePrompt, executeCodex, formatReceipt,
   normalizeSandbox, normalizeThreadId, prepareTask, resolveCodexBinary, validateCwd,
@@ -262,7 +263,11 @@ async function main() {
         logStep('🚀', (pauseCount > 0 ? '恢复执行 Codex (' : '启动 Codex (') + binary.versionText + ') | 模式=' +
           currentOpts.mode + ' | 模型=' + currentOpts.model + ' | 档位=' + currentOpts.effort +
           ' | 沙箱=' + currentOpts.sandbox + (currentOpts.threadId ? ' | thread_id=' + currentOpts.threadId : ''));
-        if (pauseCount === 0) logStep('📁', '工作目录: ' + currentOpts.cwd);
+        if (pauseCount === 0) {
+          logStep('📁', '工作目录: ' + currentOpts.cwd);
+          const title = executionTitle(currentOpts.prompt);
+          if (!managed && title) logStep('🏷️', '本次任务：' + title);
+        }
 
         const auth = await readQuotaAuth();
         await managed?.beforeTurn();

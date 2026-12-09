@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { activityDir } from '../scripts/session-activity.mjs';
 import { agyRunnerDetail, agyRunnerHistory, agyRunnerLogs } from '../sidecars/monitor/agy-runner-log.mjs';
 
@@ -16,6 +17,11 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   const originA = randomUUID();
   const originB = randomUUID();
   const thread = randomUUID();
+  const sessions = path.join(process.env.CODEX_HOME, 'sessions');
+  const sameThread = path.join(sessions, 'rollout-' + thread + '.jsonl');
+  const event = (type, payload) => JSON.stringify({ type, payload }) + '\n';
+  await fs.mkdir(sessions, { recursive: true });
+  await fs.writeFile(sameThread, event('session_meta', { id: thread }));
   const structuredId = randomUUID();
   const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   const launch = `[${now}] 🚀 启动 Codex (codex-cli 0.174.0) | 模式=run | 模型=gpt-test | 沙箱=read-only\n`;
@@ -43,6 +49,7 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   assert.notEqual(a[0].id, b[0].id);
   assert.equal(a[0].status, 'running');
   assert.equal(b[0].status, 'completed');
+  assert.equal(a[0].promptPreview, 'AGY 后台任务 701');
   assert.equal(await agyRunnerLogs(originB, a[0].id), null);
   assert.equal(await agyRunnerLogs('../private', a[0].id), null);
   const current = await agyRunnerLogs(originA, a[0].id);
@@ -56,4 +63,26 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   const history = agyRunnerHistory(updated, { before: Number.MAX_SAFE_INTEGER, kind: 'command_tools', q: 'mark-a' });
   assert.deepEqual(history.steps.map(({ command }) => command), ['MARK-A', 'MARK-A-NEW']);
   assert.equal(agyRunnerHistory(updated, { step: firstId }).command, 'MARK-A');
+
+  const launchReply = launch.replace('模式=run', '模式=reply');
+  const logB = path.join(folderB, 'task-701.log');
+  await Promise.all([
+    fs.appendFile(sameThread, event('turn_context', { instructions: 'x'.repeat(130000) }) + event('event_msg', {
+      type: 'item_completed', item: { type: 'UserMessage', content: ['工作目录：样例目录\n目标：核对原始报表。请仅检查输出。'] },
+    })),
+    fs.writeFile(logB, launchReply + started + `[${now}] 💬 步骤 #1 阶段播报: 我会验证新的导出格式。\n` + outcome),
+  ]);
+  let titledA;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    titledA = await agyRunnerLogs(originA, a[0].id);
+    if (titledA.promptPreview !== a[0].promptPreview) break;
+    await delay(50);
+  }
+  const titledB = await agyRunnerLogs(originB, b[0].id);
+  assert.equal(titledA.promptPreview, '核对原始报表');
+  assert.equal(titledB.promptPreview, '我会验证新的导出格式。');
+  assert.equal(titledA.taskNumber, '701');
+  assert.notEqual(titledA.revision, updated.revision);
+  await fs.writeFile(logB, launchReply + `[${now}] 🏷️ 本次任务：复核第二批样本\n` + started + outcome);
+  assert.equal((await agyRunnerLogs(originB, b[0].id)).promptPreview, '复核第二批样本');
 });

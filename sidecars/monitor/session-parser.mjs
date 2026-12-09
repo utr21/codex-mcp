@@ -1,13 +1,15 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { codexHome, readSessionActivity } from '../../scripts/session-activity.mjs';
+import { codexHome, readSessionActivity, THREAD_ID } from '../../scripts/session-activity.mjs';
 import { clipText } from '../../scripts/codex-exec.mjs';
+import { executionTitle } from '../../scripts/execution-title.mjs';
 import { newTelemetry, observeTelemetry, telemetryView } from './model-telemetry.mjs';
 
 const INDEX_TTL_MS = 8_000;
 const EXTERNAL_ACTIVITY_MS = 30_000;
 const HEADER_BYTES = 96 * 1024;
+const INITIAL_TITLE_BYTES = 512 * 1024;
 const TAIL_BYTES = 96 * 1024;
 const READ_CHUNK_BYTES = 128 * 1024;
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -29,6 +31,7 @@ let activityExpires = 0;
 const headers = new Map();
 const parseCache = new Map();
 const scans = new Map();
+const initialTitles = new Map();
 
 export function getCodexSessionsDir() {
   return path.join(codexHome(), 'sessions');
@@ -133,6 +136,7 @@ async function getIndex() {
     changedPaths = new Set();
     headers.clear();
     parseCache.clear();
+    initialTitles.clear();
     activityWork = undefined;
   }
   if (!indexWork) {
@@ -643,6 +647,7 @@ export async function parseSessionFile(filePath, { maxSteps = MAX_STEPS, executi
       const { id, status, receipt, task_id, thread_id, dispatch_id, run_id, origin_conversation_id, startedAt, finishedAt } = execution;
       Object.assign(detail.meta, { id, status, receipt: receipt || '', task_id, thread_id, dispatch_id, run_id,
         origin_conversation_id, startedAt: new Date(startedAt).toISOString(), scoped: true,
+        promptPreview: execution.promptPreview || detail.meta.promptPreview,
         durationSec: Math.max(0, Math.round(((finishedAt || Date.now()) - startedAt) / 1000)) });
       detail.revision += ':' + execution.updatedAt + ':' + status;
       if (execution.partial && detail.meta.telemetry) detail.meta.telemetry.status = 'partial';
@@ -669,6 +674,50 @@ async function sessionEntry(sessionId) {
 export async function findSessionById(sessionId) {
   const entry = await sessionEntry(sessionId);
   return entry ? parseSessionFile(entry.file) : null;
+}
+
+export async function readInitialSessionTitle(sessionId) {
+  if (!THREAD_ID.test(sessionId || '')) return '';
+  const entry = await sessionEntry(sessionId);
+  if (!entry) return '';
+  const saved = initialTitles.get(entry.file);
+  if (saved?.inode === entry.inode && (saved.title || saved.size === entry.size)) return saved.title;
+  let handle;
+  try {
+    handle = await fsp.open(entry.file, 'r');
+    const buffer = await readWindow(handle, 0, Math.min(entry.size, INITIAL_TITLE_BYTES));
+    let verified = false;
+    let turnId;
+    let title = '';
+    for (const event of windowEvents(buffer)) {
+      const p = event.payload;
+      if (event.type === 'session_meta') {
+        if (String(p?.id || p?.session_id || '').toLowerCase() !== sessionId) break;
+        verified = true;
+      }
+      if (!verified || event.type !== 'event_msg') continue;
+      if ((p?.type === 'turn_started' || p?.type === 'task_started') && p.turn_id) {
+        if (turnId && turnId !== p.turn_id) break;
+        turnId = p.turn_id;
+      }
+      if (['turn_complete', 'task_complete', 'turn_aborted'].includes(p?.type)) break;
+      if (p?.type === 'item_completed' && p.item?.type === 'UserMessage') {
+        title = executionTitle(textContent(p.item.content));
+        break;
+      }
+      if (p?.type === 'user_message') {
+        title = executionTitle(textContent(p.message));
+        if (title) break;
+      }
+    }
+    initialTitles.set(entry.file, { inode: entry.inode, size: entry.size, title });
+    if (initialTitles.size > 256) initialTitles.delete(initialTitles.keys().next().value);
+    return title;
+  } catch {
+    return '';
+  } finally {
+    await handle?.close();
+  }
 }
 
 export async function readTelemetryTurns(sessionId) {
