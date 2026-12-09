@@ -315,6 +315,70 @@ async function quotaPanel(ui, refresh = false) {
   return response.json();
 }
 
+test('对话归属固定，普通 MCP、Runner 与协同任务分别持久化并隔离', async (t) => {
+  const c = await makeCase(t);
+  const a = randomUUID();
+  const b = randomUUID();
+  const ui = await sidecar(t, c.env);
+  const url = (endpoint, origin) => ui.address + endpoint + (origin
+    ? (endpoint.includes('?') ? '&' : '?') + 'scope=conversation&conversation=' + origin : '');
+  const auth = { 'x-sidecar-token': ui.token };
+  const get = async (endpoint, origin) => {
+    const res = await fetch(url(endpoint, origin), { headers: auth });
+    assert.equal(res.status, 200, endpoint);
+    return res.json();
+  };
+  const aTask = await c.create('USER_GATE', { origin_conversation_id: a });
+  const bTask = await c.create('USER_GATE', { origin_conversation_id: b });
+  const legacy = await c.create('旧历史', { wake_conversation_id: a });
+  const retry = await c.client.raw('codex_task_create', {
+    cwd: c.cwd, request_key: aTask.request_key, prompt: 'USER_GATE', sandbox: 'read-only', origin_conversation_id: b,
+  });
+  assert.equal(retry.isError, true);
+  const request = await c.client.raw('codex_run', { cwd: c.cwd, sandbox: 'read-only', prompt: 'SCOPE_MCP', origin_conversation_id: a });
+  assert.equal(request.isError, undefined, request.content[0].text);
+  const mcpReceipt = request.content[0].text;
+  const sharedThread = /thread_id: ([\da-f-]+)/.exec(mcpReceipt)[1];
+  assert.match(mcpReceipt, /execution_id:/);
+  await exec(process.execPath, [path.join(root, 'scripts/codex-runner.mjs'), '--mode', 'reply', '--thread-id', sharedThread,
+    '--cwd', c.cwd, '--origin-conversation-id', b, '--sandbox', 'read-only', '--prompt', 'SCOPE_RUNNER'], { env: c.env });
+  const runFor = async (origin) => (await get('/api/session-list', origin)).sessions[0];
+  const aRun = await runFor(a);
+  const bRun = await runFor(b);
+  assert.equal(aRun.thread_id, bRun.thread_id);
+  assert.notEqual(aRun.id, bRun.id);
+  const aDetail = await get('/api/session?id=' + aRun.id, a);
+  const bDetail = await get('/api/session?id=' + bRun.id, b);
+  assert.equal(aDetail.meta.telemetry.usage.total_tokens, 223);
+  assert.equal(bDetail.meta.telemetry.usage.total_tokens, 112);
+  assert(!JSON.stringify(aDetail).includes('SCOPE_RUNNER'));
+  assert(!JSON.stringify(bDetail).includes('SCOPE_MCP'));
+  assert.equal((await fetch(url('/api/session?id=' + aRun.id, b), { headers: auth })).status, 404);
+  assert.equal((await fetch(url('/api/session-history?id=' + aRun.id, b), { headers: auth })).status, 404);
+  assert.equal((await fetch(url('/api/session-list', a))).status, 401);
+  await Promise.all([control(c.client, aTask, 'start'), control(c.client, bTask, 'start')]);
+  await Promise.all([awaitStopped(c, aTask), awaitStopped(c, bTask)]);
+  const fresh = await sidecar(t, c.env);
+  const views = await Promise.all([a, b].map((id) => get('/api/dashboard', id)));
+  assert.deepEqual(views.map((view) => view.tasks.map((row) => row.task_id)), [[aTask.task_id], [bTask.task_id]]);
+  assert.deepEqual(views.map((view) => view.otherDecisionCount), [1, 1]);
+  assert.equal((await get('/api/dashboard')).tasks.find((row) => row.task_id === legacy.task_id).origin_conversation_id, null);
+  const gate = views[0].decisions[0];
+  const approve = (origin) => fetch(url('/api/task-gate', origin), { method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ task_id: gate.task_id, gate_id: gate.id, decision: 'approve', option: 'A' }) });
+  assert.equal((await approve(b)).status, 409);
+  assert.equal((await approve(a)).status, 200);
+  const eventsOnce = (await c.rawState(aTask.task_id)).events.length;
+  assert.equal((await approve(a)).status, 200);
+  assert.equal((await c.rawState(aTask.task_id)).events.length, eventsOnce);
+  assert.equal((await get('/api/task?id=' + bTask.task_id, b)).gates[0].status, 'pending');
+  const restarted = await fetch(fresh.address + '/api/session?id=' + bRun.id + '&scope=conversation&conversation=' + b,
+    { headers: { 'x-sidecar-token': fresh.token } });
+  assert.equal((await restarted.json()).meta.telemetry.usage.total_tokens, 112);
+  assert.equal((await traces(c, 'quota')).length, 0);
+});
+
 async function fakeAgentApi(c, exitCode = 0) {
   const wakeTrace = path.join(c.cwd, 'wake.jsonl');
   const script = path.join(c.cwd, 'agentapi.mjs');
@@ -347,13 +411,14 @@ test('完成后只向指定 AGY 原对话投递一次，任务保留待验收和
   const fake = await fakeAgentApi(c);
   await Promise.all([sidecar(t, fake.env), sidecar(t, fake.env)]);
   const recipient = randomUUID();
-  const optIn = { wake_conversation_id: recipient };
+  const origin = randomUUID();
+  const optIn = { wake_conversation_id: recipient, origin_conversation_id: origin };
   const invalid = await c.client.raw('codex_task_create', {
     cwd: c.cwd, request_key: randomUUID(), prompt: 'quick', wake_conversation_id: recipient + '&',
   });
   assert.equal(invalid.isError, true);
   const task = await c.create('quick', optIn);
-  const manual = await c.create('quick');
+  const manual = await c.create('quick', { origin_conversation_id: origin });
   await Promise.all([control(c.client, task, 'start'), control(c.client, manual, 'start')]);
   await status(c.client, manual, 'awaiting_review');
   const done = await poll(() => c.client.tool('codex_task_status', task),

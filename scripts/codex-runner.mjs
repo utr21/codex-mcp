@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { executionOrigin } from './conversation-origin.mjs';
 import {
   ArgumentError, DEFAULT_SANDBOX, EFFORTS, decodePrompt, executeCodex, formatReceipt,
   normalizeSandbox, normalizeThreadId, prepareTask, resolveCodexBinary, validateCwd,
@@ -20,7 +22,7 @@ function parseArgs(argv) {
   const opts = {
     mode: 'run', cwd: process.cwd(), sandbox: DEFAULT_SANDBOX,
     model: 'gpt-6.2-sol', effort: 'max', timeoutSec: 1800,
-    waitQuota: true,
+    waitQuota: true, source: 'runner',
   };
   const fields = {
     '--mode': 'mode', '--cwd': 'cwd', '-C': 'cwd', '--sandbox': 'sandbox', '-s': 'sandbox',
@@ -28,6 +30,7 @@ function parseArgs(argv) {
     '--thread-id': 'threadId', '--thread': 'threadId', '--prompt': 'prompt', '-p': 'prompt',
     '--prompt-file': 'promptFile', '-f': 'promptFile', '--timeout': 'timeoutSec',
     '--base': 'base', '--commit': 'commit',
+    '--origin-conversation-id': 'originConversationId',
   };
   const switches = {
     '--uncommitted': 'uncommitted',
@@ -58,6 +61,7 @@ function parseArgs(argv) {
     throw new ArgumentError('--timeout 必须为 30 至 2147483 秒之间的整数');
   }
   if (opts.mode === 'reply') opts.threadId = normalizeThreadId(opts.threadId);
+  opts.originConversationId = executionOrigin(opts.originConversationId);
   if (opts.ephemeral && opts.mode !== 'run') throw new ArgumentError('--ephemeral 仅支持 run');
   if ((opts.base || opts.commit || opts.uncommitted) && opts.mode !== 'review') {
     throw new ArgumentError('--base、--commit 和 --uncommitted 仅支持 review');
@@ -178,14 +182,14 @@ function createPausableTimer(timeoutSec, onTimeout) {
 async function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 1 && ['--help', '-h'].includes(argv[0])) {
-    console.log('node codex-runner.mjs --mode run|reply|review --cwd <dir> --sandbox <policy> --model <model> --effort <effort> --timeout <seconds> [--no-wait-quota] --prompt-file <file>\nreply requires --thread-id. review accepts --uncommitted, --base or --commit.\nWhen quota is exhausted, the runner waits for available quota under the current Codex login.');
+    console.log('node codex-runner.mjs --mode run|reply|review --cwd <dir> --sandbox <policy> --model <model> --effort <effort> --timeout <seconds> [--no-wait-quota] [--origin-conversation-id <uuid>] --prompt-file <file>\nreply requires --thread-id. review accepts --uncommitted, --base or --commit.\nWhen quota is exhausted, the runner waits for available quota under the current Codex login.');
     return;
   }
   const managed = argv[0] === '--managed-task' && argv.length === 3
     ? await attachTaskRunner(argv[1], argv[2]) : null;
   const opts = managed?.options || parseArgs(argv);
   opts.cwd = validateCwd(opts.cwd);
-  if (!managed) Object.assign(opts, prepareTask(readPrompt(opts), opts.mode));
+  if (!managed) Object.assign(opts, prepareTask(readPrompt(opts), opts.mode), { runId: randomUUID() });
   if (opts.mode !== 'review' && !opts.prompt) {
     throw new ArgumentError('缺少提示词，请传 --prompt-file、--prompt 或 stdin');
   }

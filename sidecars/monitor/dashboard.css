@@ -235,3 +235,8 @@ details[open] > summary { margin-bottom: 6px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
+.conversation-scope { padding: 6px var(--pad, 12px); border-bottom: 1px solid var(--border); display: grid; gap: 5px; }
+.scope-controls { gap: 4px; flex-wrap: wrap; justify-content: flex-start; }
+.scope-controls button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+.conversation-scope select { width: 100%; }
+.conversation-scope > button { justify-self: start; }

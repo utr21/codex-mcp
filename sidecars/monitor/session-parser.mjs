@@ -629,16 +629,25 @@ function detailView(entry, state, activity, maxSteps) {
   };
 }
 
-export async function parseSessionFile(filePath, { maxSteps = MAX_STEPS } = {}) {
-  const [entry, activity] = await Promise.all([inspectFile(filePath, files.get(filePath)), currentActivity()]);
+export async function parseSessionFile(filePath, { maxSteps = MAX_STEPS, execution = null } = {}) {
+  const [entry, activity] = await Promise.all([inspectFile(filePath, files.get(filePath)), execution ? null : currentActivity()]);
   if (!entry) return null;
   // Publish the new index entry when a selected file was appended after the
   // last sweep. An older open NTFS handle may still report the original mtime.
   if (files.has(filePath)) files.set(filePath, entry);
   try {
     const state = withFinalLine(await readDetail(entry));
-    return detailView(entry, state, activity.get(state.meta.id.toLowerCase()),
+    const detail = detailView(entry, state, activity?.get(state.meta.id.toLowerCase()),
       Math.max(1, Math.min(MAX_STEPS, maxSteps)));
+    if (execution) {
+      const { id, status, receipt, task_id, thread_id, dispatch_id, run_id, origin_conversation_id, startedAt, finishedAt } = execution;
+      Object.assign(detail.meta, { id, status, receipt: receipt || '', task_id, thread_id, dispatch_id, run_id,
+        origin_conversation_id, startedAt: new Date(startedAt).toISOString(), scoped: true,
+        durationSec: Math.max(0, Math.round(((finishedAt || Date.now()) - startedAt) / 1000)) });
+      detail.revision += ':' + execution.updatedAt + ':' + status;
+      if (execution.partial && detail.meta.telemetry) detail.meta.telemetry.status = 'partial';
+    }
+    return detail;
   } catch {
     return null;
   }
@@ -670,8 +679,8 @@ export async function readTelemetryTurns(sessionId) {
 }
 
 // History is read from the original session file, with bounded results and a stable step cursor.
-export async function readSessionHistory(sessionId, { before, q = '', kind = 'all', step, signal } = {}) {
-  const entry = await sessionEntry(sessionId);
+export async function readSessionHistory(sessionId, { before, q = '', kind = 'all', step, signal, execution } = {}) {
+  const entry = execution ? await inspectFile(execution.file) : await sessionEntry(sessionId);
   if (!entry) return null;
   const state = beginParse(entry, false);
   const selected = [];

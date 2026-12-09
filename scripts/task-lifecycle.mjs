@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { conversationId, executionOrigin } from './conversation-origin.mjs';
 import { prepareTask, normalizeSandbox, EFFORTS, clipText } from './codex-exec.mjs';
 import { processAlive, THREAD_ID } from './session-activity.mjs';
 import { observeProcess } from './process-identity.mjs';
@@ -50,6 +51,7 @@ export function event(task, type, payload = {}, { acknowledged = false } = {}) {
   if (task.events.length >= MAX_EVENTS) throw new TaskError('请先确认待处理事件。');
   const entry = {
     id: randomUUID(), taskId: task.id, dispatchId: task.dispatch?.id || null,
+    ...(task.originConversationId && { originConversationId: task.originConversationId }),
     sender: 'runner', recipient: 'agy', type, at: Date.now(),
     correlationId: payload.correlationId || null, deliveryStatus: acknowledged ? 'acked' : 'pending',
     payload,
@@ -87,6 +89,7 @@ export function taskSummary(task, now = Date.now()) {
   const activeError = ERROR_STATES.has(task.status) || needsEffectCheck ? task.lastError : null;
   return {
     task_id: task.id, run_id: task.runId, dispatch_id: task.dispatch?.id || null, thread_id: task.threadId || null,
+    origin_conversation_id: conversationId(task.originConversationId),
     parent_task_id: task.parentTaskId, cwd: task.cwd, model: task.options.model, sandbox: task.options.sandbox,
     status: unowned ? 'unknown' : task.status, attempt: task.attempt, reworks: task.reworks,
     revision: task.revision, created_at: task.createdAt, updated_at: task.updatedAt,
@@ -123,13 +126,18 @@ export async function newTask(args) {
     throw new TaskError('wake_conversation_id 必须是已授权的原 Antigravity 对话 UUID。');
   }
   const wakeConversationId = target?.toLowerCase();
-  const configHash = digest(JSON.stringify({ options, runId: args.run_id, parent: args.parent_task_id, wakeConversationId }));
+  let originConversationId = executionOrigin(args.origin_conversation_id);
   const runId = args.run_id === undefined ? randomUUID() : uuid(args.run_id, 'run_id');
   if (args.parent_task_id) {
     const parent = await readTask(args.parent_task_id);
     coordinator(parent, args.parent_request_key);
     if (parent.cwd !== cwd || parent.runId !== runId) throw new TaskError('父任务必须属于同一工作目录和 Run。');
+    const parentOrigin = conversationId(parent.originConversationId);
+    if (originConversationId && originConversationId !== parentOrigin) throw new TaskError('父子任务的发起对话必须一致。');
+    originConversationId = parentOrigin;
   }
+  const configHash = digest(JSON.stringify({ options, runId: args.run_id, parent: args.parent_task_id, wakeConversationId,
+    ...(originConversationId && { originConversationId }) }));
   return updateTask(taskId, (previous) => {
     if (previous) {
       coordinator(previous, key);
@@ -142,6 +150,7 @@ export async function newTask(args) {
       attempt: 0, reworks: 0, operations: [], threadId: '', dispatch: null,
       messages: [], gates: [], events: [], receipts: [], receipt: null, lastError: '', quotaPaused: false,
       ...(wakeConversationId && { wakeConversationId }),
+      ...(originConversationId && { originConversationId }),
     };
     event(task, 'task_created', { to: 'queued', reason: '任务已持久化' }, { acknowledged: true });
     return task;

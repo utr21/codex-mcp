@@ -1,6 +1,8 @@
 import { threadOwner } from '../../scripts/task-store.mjs';
 import { addUsage, describeUsage } from './model-telemetry.mjs';
 import { readTelemetryTurns } from './session-parser.mjs';
+import { listConversationRuns } from '../../scripts/conversation-runs.mjs';
+import { conversationId } from '../../scripts/conversation-origin.mjs';
 
 function dated(value) {
   return Number.isSafeInteger(value) && value > 0;
@@ -74,6 +76,32 @@ function scopedExecution(windows, sample, reviews, dispatchCount) {
   };
 }
 
+async function recordedExecution(task, origin, dispatches, reviews) {
+  const byDispatch = new Map(dispatches.map((dispatch, index) => [dispatch.dispatchId,
+    { id: dispatch.dispatchId, index, start: dispatch.at }]));
+  const runs = (await listConversationRuns(origin, task.id)).filter((run) => run.thread_id && run.run_id === task.runId &&
+    byDispatch.has(run.dispatch_id));
+  const summarizeUsage = (entries) => describeUsage(entries.map((entry) => {
+    const fields = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens',
+      'reasoning_output_tokens', 'total_tokens'];
+    return entry.usage ? Object.fromEntries(fields.map((field) => [field, entry.usage[field] ?? null])) : null;
+  }).reduce((sum, usage, index) => index ? addUsage(sum, usage) : usage, null));
+  const groups = dispatches.flatMap((dispatch) => {
+    const entries = runs.filter((run) => run.dispatch_id === dispatch.dispatchId);
+    return entries.length ? [{ id: dispatch.dispatchId, turns: entries.length, usage: summarizeUsage(entries) }] : [];
+  });
+  const resumed = new Set(runs.filter((run) => run.thread_id === run.resumedThreadId).map((run) => run.dispatch_id));
+  const reworked = new Set();
+  for (const review of reviews.filter((item) => !item.payload.accepted)) {
+    const next = dispatches.find((dispatch) => dispatch.at >= review.at && resumed.has(dispatch.dispatchId));
+    if (next) reworked.add(next.dispatchId);
+  }
+  return { turns: runs.length, usage: summarizeUsage(runs), dispatches: groups, compactions: null,
+    executionMs: waitingTotal(runs.map((run) => difference(run.startedAt, run.finishedAt))),
+    resumes: resumed.size, reworksExecuted: reworked.size,
+    partial: groups.length !== dispatches.length || runs.some((run) => run.partial || !run.usage) };
+}
+
 export async function taskTelemetry(task, withModel) {
   const events = unique(task.events).filter((event) => event.taskId === task.id).sort((a, b) => a.at - b.at);
   const completeHistory = events.some((event) => event.type === 'task_created');
@@ -91,11 +119,13 @@ export async function taskTelemetry(task, withModel) {
     .map((gate) => difference(gate.createdAt, gate.resolvedAt)));
   const closed = task.status === 'accepted' ? task.review?.at : ['cancelled', 'failed'].includes(task.status)
     ? events.findLast((event) => event.payload?.to === task.status)?.at : null;
-  const model = withModel && task.threadId && await threadOwner(task.threadId) === task.id
+  const origin = conversationId(task.originConversationId);
+  const model = withModel && !origin && task.threadId && await threadOwner(task.threadId) === task.id
     ? await readTelemetryTurns(task.threadId).catch(() => null) : null;
   return { dispatches: dispatches.length, attempts: task.attempt, requestedDecisions: gates.length,
     reviews: reviews.length, reworkReservations: task.reworks, wallMs: difference(task.createdAt, closed),
     userDecisionMs, replyMs, quotaMs: quotaWait(events), notificationsSent: task.completionWake?.status === 'sent' ? 1 : 0,
     wakeStatus: task.completionWake?.status ?? null, partial: !completeHistory || dispatches.length !== task.attempt,
-    model: model ? scopedExecution(executionWindows(task, dispatches, events), model, reviews, dispatches.length) : null };
+    model: withModel && origin ? await recordedExecution(task, origin, dispatches, reviews)
+      : model ? scopedExecution(executionWindows(task, dispatches, events), model, reviews, dispatches.length) : null };
 }

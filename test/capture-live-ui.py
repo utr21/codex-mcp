@@ -154,10 +154,15 @@ def fixture_cli(temp):
     return exe
 
 
-def open_page(page, origin, token, width=360, theme='light'):
+def open_page(page, origin, token, width=360, theme='light', conversation=None, global_view=True):
     page.size(width, theme)
-    page.call('Page.navigate', url=origin + '/?token=' + token)
+    url = origin + '/?token=' + token
+    if conversation:
+        url += '&conversationId=' + conversation
+    page.call('Page.navigate', url=url)
     until(lambda: page.eval("document.readyState === 'complete' && document.body.innerText.includes('查询额度')"))
+    if global_view and page.eval("!!document.querySelector('#scopeAll')"):
+        click(page, '#scopeAll')
 
 
 def click(page, selector):
@@ -444,6 +449,60 @@ def inspect_logs(page, root, temp, sizes):
     return elapsed
 
 
+def inspect_conversations(page, origin, token, output):
+    a = 'aabbccdd-0000-4000-8000-000000000001'
+    b = 'bbcceedd-0000-4000-8000-000000000002'
+    c = 'cceeff00-0000-4000-8000-000000000003'
+    open_page(page, origin, token, conversation=a, global_view=False)
+    click(page, '#tab-execution')
+    until(lambda: page.eval("document.querySelector('#timeline').textContent.includes('甲对话协同任务专属执行输出')"))
+    assert page.eval("!document.querySelector('#timeline').textContent.includes('乙对话')")
+    assert page.eval("document.querySelector('#runtimeTokenToggle').textContent.includes('102')")
+    click(page, '#runtimeTokenToggle')
+    page.save(output / 'conversation-a-execution.png')
+    open_page(page, origin, token, width=300, theme='dark', conversation=b, global_view=False)
+    until(lambda: page.eval("document.querySelector('#timeline').textContent.includes('乙对话协同任务专属执行输出')"))
+    assert page.eval("!document.querySelector('#timeline').textContent.includes('甲对话')")
+    assert page.eval("document.querySelector('#runtimeTokenToggle').textContent.includes('103')")
+    assert page.eval("document.querySelector('#runtimeToken').hidden")
+    no_overflow(page)
+    page.save(output / 'conversation-b-execution-narrow-dark.png')
+    open_page(page, origin, token, conversation=a, global_view=False)
+    until(lambda: page.eval("!document.querySelector('#runtimeToken').hidden"))
+    click(page, '#tab-tasks')
+    until(lambda: page.eval("document.querySelector('#taskResults').textContent.includes('甲对话')"))
+    assert page.eval("!document.querySelector('#taskResults').textContent.includes('乙对话')")
+    page.save(output / 'conversation-a-tasks.png')
+    click(page, '#tab-messages')
+    until(lambda: page.eval("document.querySelector('#messageTask').textContent.includes('甲对话')"))
+    assert page.eval("!document.querySelector('#messageTask').textContent.includes('乙对话')")
+    page.save(output / 'conversation-a-messages.png')
+    click(page, '#tab-decisions')
+    until(lambda: page.eval("document.querySelector('#decisionResults').textContent.includes('甲对话')"))
+    assert page.eval("!document.querySelector('#decisionResults').textContent.includes('乙对话')")
+    assert page.eval("document.querySelector('#otherDecisions').textContent.includes('1 项')")
+    page.save(output / 'conversation-a-decisions.png')
+    click(page, '#otherDecisions')
+    until(lambda: page.eval("document.querySelector('#decisionResults').textContent.includes('乙对话')"))
+    assert page.eval("document.querySelector('#scopeAll').getAttribute('aria-pressed') === 'true'")
+    page.save(output / 'all-conversations-decisions.png')
+    open_page(page, origin, token, conversation=c, global_view=False)
+    assert page.eval("document.querySelector('#scopeAll').getAttribute('aria-pressed') === 'true'")
+    click(page, '#tab-tasks')
+    until(lambda: page.eval("document.querySelector('#taskResults').textContent.includes('旧版无归属任务')"))
+    assert page.eval("document.querySelector('#taskResults').textContent.includes('未关联对话')")
+    page.save(output / 'all-conversations-legacy.png')
+    click(page, '#scopeCurrent')
+    click(page, '#tab-execution')
+    until(lambda: page.eval("document.querySelector('#metaBox').textContent.includes('当前对话暂无 Codex 执行记录')"))
+    assert page.eval("!document.querySelector('#timeline .log')")
+    page.eval("localStorage.removeItem('codex-live-v190:all-conversations')")
+    open_page(page, origin, token, global_view=False)
+    click(page, '#scopeCurrent')
+    until(lambda: page.eval("document.querySelector('#scopeStatus').textContent === '未取得对话标识'"))
+    assert page.eval("!document.querySelector('#timeline .log')")
+
+
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument('--plugin', type=Path, default=ROOT)
@@ -486,8 +545,13 @@ def main():
                 with sidecar(args.plugin.resolve(), pages, 'many', 12) as (origin, token):
                     paginate(page, origin, token)
                 elapsed = inspect_logs(page, args.plugin.resolve(), temp, (100, 1000, 10000))
+                scope_case = temp / 'conversation-scopes'
+                scope_case.mkdir()
+                with sidecar(args.plugin.resolve(), scope_case, 'conversations', 12, fixture) as (origin, token):
+                    inspect_conversations(page, origin, token, args.output)
+                    assert not (scope_case / 'rpc.jsonl').exists(), '切换对话范围触发了额度 RPC'
                 summary = {'layout': 'six widths and two themes across four tabs', 'interaction': 'passed',
-                           'historyAndFollow': 'passed', 'pageReadySeconds': elapsed}
+                           'historyAndFollow': 'passed', 'conversationScope': 'passed', 'pageReadySeconds': elapsed}
                 (args.output / 'browser-results.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
                 print(json.dumps(summary))
         print(f'浏览器截图已保存到 {args.output}')

@@ -1,4 +1,5 @@
 import { EFFORTS, SANDBOXES } from './codex-exec.mjs';
+import { originParameter } from './conversation-origin.mjs';
 import { cancelTask, coordinator, newTask, reconcileTask, reviewTask, taskSummary } from './task-lifecycle.mjs';
 import { acknowledge, appendMessage, authorize, feed } from './task-messages.mjs';
 import { DECISION_TYPES, requestDecision, resolveDecision, taskGates } from './task-gates.mjs';
@@ -34,6 +35,7 @@ export const coordinatorTools = [
     reasoning_effort: text('Codex reasoning effort.', EFFORTS), timeout_sec: int('Active execution limit.', 30, 86_400),
     acceptance: { type: 'object', description: 'Verification commands and artifacts.' },
     run_id: uuidText, parent_task_id: scope.task_id, parent_request_key: scope.request_key,
+    origin_conversation_id: originParameter,
     wake_conversation_id: text('Opt in to one completion notification for this task. Supply only the UUID of the original Antigravity chat authorized by the user.'),
   }, ['cwd', 'prompt', 'request_key']),
   tool('codex_task_status', 'Read task state, check for an orphaned runner and retrieve its receipt.', scope, scoped),

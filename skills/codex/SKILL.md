@@ -18,6 +18,7 @@ description: >-
 - 默认使用完全访问 `danger-full-access`。用户要求只读审查、禁止修改或限制为只读时，显式传 `read-only`。用户限定仅写当前工作区时，显式传 `workspace-write`。
 - 用户已给定目录且无需核对 Git 基线时直接立项。代码修改按需用一次 `git status --short` 检查工作区。目录扫描、源码和大文件读取交给 Codex。
 - 省略事前 `codex_status` 和插件源码探测。MCP 通道按需读取所调用工具的一份宿主缓存 schema。
+- 宿主已提供或用户已确认本次发起聊天 UUID 时，协同立项和普通 MCP 执行传 `origin_conversation_id`，后台 Runner 加 `--origin-conversation-id <UUID>`。该 ID 只用于 Codex Live 归属。没有确切 ID 时省略，让记录留在“全部对话”。既无明确授权又仅需侧栏归属时，省略 `wake_conversation_id`。
 
 ## 通道 A · 后台流式运行器
 

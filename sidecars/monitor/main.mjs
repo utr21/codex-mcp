@@ -4,7 +4,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { readCodexQuota } from './quota.mjs';
-import { listRecentSessions, findSessionById, readSessionHistory } from './session-parser.mjs';
+import { listRecentSessions, findSessionById, parseSessionFile, readSessionHistory } from './session-parser.mjs';
+import { conversationOrigins, conversationRun, conversationRuns } from '../../scripts/conversation-runs.mjs';
+import { readScope, isInScope } from './conversation-scope.mjs';
 import { taskSummary } from '../../scripts/task-lifecycle.mjs';
 import { resolveDecision } from '../../scripts/task-gates.mjs';
 import { listTaskRecords, readTask, TASK_ID, TaskError } from '../../scripts/task-store.mjs';
@@ -90,7 +92,7 @@ function readAttention() {
   return attention;
 }
 
-async function userDecision(req, res) {
+async function userDecision(req, res, scope) {
   if (req.headers['sec-fetch-site'] === 'cross-site' ||
       !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
     return json(res, 403, { error: '仅允许受信任的侧栏请求。' });
@@ -105,11 +107,12 @@ async function userDecision(req, res) {
     if (!data || Object.keys(data).some((key) => !['task_id', 'gate_id', 'decision', 'option', 'option_index', 'note'].includes(key))) {
       return json(res, 400, { error: '无效决策参数。' });
     }
+    const task = typeof data.task_id === 'string' && TASK_ID.test(data.task_id) ? await readTask(data.task_id) : null;
+    if (!task || !isInScope(task.originConversationId, scope)) return json(res, 409, { error: '决策不在当前范围内或已失效。' });
     if (data.option_index !== undefined) {
       if (data.option !== undefined || !Number.isInteger(data.option_index) || data.option_index < 0) {
         return json(res, 400, { error: '无效决策选项。' });
       }
-      const task = await readTask(data.task_id);
       const decision = task?.gates.find((gate) => gate.id === data.gate_id);
       if (typeof decision?.options?.[data.option_index] !== 'string') {
         return json(res, 409, { error: '决策或选项已失效。' });
@@ -153,7 +156,9 @@ async function start() {
     if (req.method === 'GET' && url.pathname === '/dashboard.css') return respond(res, 200, 'text/css', style);
     if (req.method === 'GET' && url.pathname === '/dashboard.js') return respond(res, 200, 'application/javascript', dashboardScript);
     if (!isAuthorized(req, url)) return json(res, 401, { error: 'unauthorized' });
-    if (req.method === 'POST' && url.pathname === '/api/task-gate') return userDecision(req, res);
+    const scope = readScope(url.searchParams);
+    if (!scope) return json(res, 400, { error: '对话范围无效。' });
+    if (req.method === 'POST' && url.pathname === '/api/task-gate') return userDecision(req, res, scope);
     if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' }, { Allow: 'GET' });
     if (url.pathname === '/') {
       const nonce = randomBytes(18).toString('base64');
@@ -176,19 +181,27 @@ async function start() {
     if (url.pathname === '/api/dashboard') {
       const params = dashboardPage(url.searchParams);
       if (!params) return json(res, 400, { error: '无效的任务筛选或分页。' });
-      const [dashboard, mcp] = await Promise.all([readDashboard(params), readMcpPresence()]);
-      return conditioned(req, res, { version: manifest.version, mcp, ...dashboard });
+      const [dashboard, mcp, runOrigins] = await Promise.all([readDashboard(params, scope), readMcpPresence(), conversationOrigins()]);
+      return conditioned(req, res, { version: manifest.version, mcp, ...dashboard,
+        origins: [...new Set([...dashboard.origins, ...runOrigins])].sort() });
     }
     if (url.pathname === '/api/task') {
       const id = url.searchParams.get('id');
       const runtime = url.searchParams.get('runtime');
       if (!TASK_ID.test(id || '') || (runtime !== null && runtime !== '1')) return json(res, 400, { error: '无效任务查询参数。' });
-      const data = await dashboardTask(id, runtime === '1');
+      const data = await dashboardTask(id, runtime === '1', scope);
       return data ? conditioned(req, res, data) : json(res, 404, { error: '任务不存在。' });
     }
     if (url.pathname === '/api/session-list') {
       const page = Number(url.searchParams.get('page') || 1);
       if (!Number.isInteger(page) || page < 1 || page > 100000) return json(res, 400, { error: '无效会话页码。' });
+      if (scope.value !== 'all') {
+        const taskId = url.searchParams.get('task_id');
+        if (taskId !== null && !TASK_ID.test(taskId)) return json(res, 400, { error: '无效任务 ID。' });
+        const runs = await conversationRuns(scope.origin, page, taskId);
+        return conditioned(req, res, { ...runs, sessions: runs.sessions.map((run) =>
+          ({ ...run, promptPreview: screenText(run.promptPreview, 180) })) });
+      }
       const sessions = await listRecentSessions({ limit: 21, offset: (page - 1) * 20, paged: true });
       return conditioned(req, res, { sessions: sessions.slice(0, 20)
         .map((session) => ({ ...session, promptPreview: screenText(session.promptPreview, 180) })), more: sessions.length > 20 });
@@ -208,7 +221,9 @@ async function start() {
       const onClose = () => controller.abort();
       res.once('close', onClose);
       try {
-        const data = await readSessionHistory(id, { before, q, kind, step, signal: controller.signal });
+        const execution = await conversationRun(scope.origin, id);
+        const data = scope.value === 'all' || execution
+          ? await readSessionHistory(id, { before, q, kind, step, signal: controller.signal, execution }) : null;
         if (!data) return json(res, 404, { error: '会话或日志条目不存在。' });
         return json(res, 200, step ? displayStep(data) : { ...data, steps: data.steps.map(displayStep) });
       } catch (error) {
@@ -219,11 +234,15 @@ async function start() {
       }
     }
     if (url.pathname === '/api/session') {
-      const data = await findSessionById(url.searchParams.get('id'));
+      const id = url.searchParams.get('id');
+      const execution = await conversationRun(scope.origin, id);
+      const data = scope.value === 'all' ? await findSessionById(id)
+        : execution ? await parseSessionFile(execution.file, { execution }) : null;
       if (!data) return json(res, 404, { error: 'session not found' });
       const { meta } = data;
       return conditioned(req, res, { ...data, meta: { ...meta, cwd: screenText(meta.cwd), model: screenText(meta.model),
-        promptPreview: screenText(meta.promptPreview), promptFull: screenText(meta.promptFull) },
+        promptPreview: screenText(meta.promptPreview), promptFull: screenText(meta.promptFull),
+        ...(meta.scoped && { receipt: screenText(meta.receipt, 16000) }) },
       steps: data.steps.map(displayStep) }, meta.id + ':' + data.revision);
     }
     return json(res, 404, { error: 'not found' });

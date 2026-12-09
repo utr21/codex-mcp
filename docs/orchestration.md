@@ -2,7 +2,7 @@
 
 ## 配置与升级
 
-v1.10.0 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。 [Codex Live 使用说明](codex-live.md)
+v1.11.0 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以及启用了插件 MCP 和 Codex Live 的 Antigravity。插件可通过 `CODEX_CLI_PATH` 选择本机 CLI。 [Codex Live 使用说明](codex-live.md)
 
 1. 等正在运行的插件任务结束。将旧插件目录备份到 Antigravity 的插件搜索目录之外。
 2. 解压版本包，使 `plugin.json`、`mcp_config.json`、`scripts/`、`sidecars/` 和 `skills/` 位于同一个 `codex-mcp` 插件根目录。
@@ -26,6 +26,8 @@ v1.10.0 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以
 
 在用户授权自动唤醒的任务中，给 `codex_task_create` 传入原 Antigravity 聊天的 UUID，参数为 `wake_conversation_id`。Codex Live 在宿主提供的普通消息上下文中监听任务完成事件。每个任务只尝试投递一次。事件本身保留待确认，AGY 独立查阅回执、检查证据并记录验收结论，再确认完成事件。
 
+`origin_conversation_id` 是独立的可选字段。立项、普通 MCP 执行可接收已确认的 Antigravity 对话 UUID。Runner 对应 `--origin-conversation-id <UUID>`。任务归属在立项时固定，子任务沿用已授权父任务的归属。普通续跑按本次调用传入的来源归属。缺少可信来源时保留为未关联。
+
 `codex_task_status` 的 `completion_wake.status` 显示投递阶段。`sent` 表示宿主命令退出码为 0。原聊天开启新一轮并完成独立验收是闭环通过的依据。宿主上下文缺失、额度暂停或投递失败时，原聊天可从 Codex Live 手动续接。侧栏重启时会扫描尚未尝试投递的完成事件。
 
 完成闭环的实机验收可用已知 UUID 的原 AGY 聊天执行一次只读任务。派发后结束该轮对话，等插件完成通知自行唤醒。随后核对相同的 `task_id`、`task_completed` 事件、回执的 `dispatch_id`、一次独立检查及最终 `accepted` 状态。
@@ -38,7 +40,7 @@ v1.10.0 使用 Node.js 20.17.0 或更新版本、本机可用的 Codex CLI，以
 
 | 工具 | 主要参数与用途 |
 | --- | --- |
-| `codex_task_create` | `cwd`、`prompt`、`request_key`，可选 `sandbox`、`model`、`reasoning_effort`、`timeout_sec`、`acceptance`、`wake_conversation_id`。关联父任务需 `run_id`、`parent_task_id`、`parent_request_key` |
+| `codex_task_create` | `cwd`、`prompt`、`request_key`，可选 `sandbox`、`model`、`reasoning_effort`、`timeout_sec`、`acceptance`、`origin_conversation_id`、`wake_conversation_id`。关联父任务需 `run_id`、`parent_task_id`、`parent_request_key` |
 | `codex_task_list` | `cwd`，可选 `limit`。只返回该目录的摘要 |
 | `codex_task_status` | 核对进程和任务状态，返回当前回执、验收条件、独立验收结果和决策 |
 | `codex_task_control` | `operation` 可选 `start`、`resume`、`cancel`、`accept`、`reject`。启动和恢复使用 `operation_id`。恢复可用 `brief`、`evidence`。验收用 `evidence`、`dispatch_id` |

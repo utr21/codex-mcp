@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { announceMcpInitialization } from './mcp-presence.mjs';
+import { executionOrigin, originParameter } from './conversation-origin.mjs';
 import {
   ArgumentError, DEFAULT_SANDBOX, EFFORTS, MAX_MCP_TIMEOUT_SEC, SANDBOXES, executeCodex,
   formatReceipt, loginStatus, normalizeThreadId, prepareTask, resolveCodexBinary, validateCwd,
@@ -32,7 +33,7 @@ const effort = field('string', 'Optional reasoning effort override.', { enum: EF
 const timeoutSec = field('integer', 'Foreground deadline in seconds. Use the background runner for long tasks.',
   { minimum: 10, maximum: MAX_MCP_TIMEOUT_SEC, default: MAX_MCP_TIMEOUT_SEC });
 const prompt = field('string', 'Instructions to send to Codex.');
-const common = { cwd, sandbox, model, reasoning_effort: effort, timeout_sec: timeoutSec };
+const common = { cwd, sandbox, model, reasoning_effort: effort, timeout_sec: timeoutSec, origin_conversation_id: originParameter };
 const acceptanceList = {
   maxItems: MAX_ACCEPTANCE_ITEMS, items: { type: 'string', minLength: 1, maxLength: MAX_ACCEPTANCE_ITEM_LENGTH },
 };
@@ -155,6 +156,7 @@ async function performTool(name, args, context) {
     }
 
     const mode = name.slice('codex_'.length);
+    const originConversationId = executionOrigin(args.origin_conversation_id);
     const task = args.prompt?.trim() || '';
     if (mode !== 'review' && !task) throw new ArgumentError('Missing required parameter: prompt');
     const prepared = prepareTask(task, mode, args.acceptance);
@@ -182,6 +184,7 @@ async function performTool(name, args, context) {
       ephemeral: args.ephemeral, images: args.images?.map((image) => image.trim()).filter(Boolean),
       uncommitted: args.uncommitted, base: args.base, commit: args.commit, title: args.title,
       signal, onDiagnostic: logErr,
+      originConversationId, source: 'mcp',
     });
     if (result.failed && !signal.aborted) {
       const quotaCheck = await confirmQuotaExhausted(result, { signal, auth });

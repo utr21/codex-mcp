@@ -1,13 +1,13 @@
 # Codex MCP 插件
 
-当前源码版本为 **v1.10.0**。[GitHub 发布列表](https://github.com/utr21/codex-mcp/releases)
+当前源码版本为 **v1.11.0**。[GitHub 发布列表](https://github.com/utr21/codex-mcp/releases)
 
 Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Codex CLI。你在 Antigravity 中通过 `/codex` 提出需求，Antigravity 整理任务和验收条件，Codex 在项目里排查问题、修改代码并运行测试。任务完成后，Antigravity 根据回执审阅结果。
 
 ## 项目能做什么
 
 - **短任务直接返回，长任务后台执行。** 简短的任务通过 MCP 执行，耗时较长的改动或测试交给后台运行器，避开单次 MCP 调用的时限。
-- **在 Codex Live 查看进度。** Antigravity 侧栏显示会话状态、最近的执行步骤、Codex 剩余额度和重置时间。
+- **在 Codex Live 查看进度。** 执行、任务、消息和决策默认跟随当前 Antigravity 对话。可切到全部对话，也可按对话筛选。Codex 订阅额度继续显示在全局区域。
 - **用回执核对改动和验收结果。** Git 仓库任务结束后附上文件改动摘要。派单时提供验收计划，回执还会记录相关命令的退出状态和预期产物的检查结果。
 - **手动查询后继续后台任务。** Codex 额度耗尽时，后台运行器暂停。点击 Codex Live 的「查询额度」确认有额度后，等待中的任务沿用原会话继续。
 

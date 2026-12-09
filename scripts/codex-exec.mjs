@@ -10,6 +10,7 @@ import { codexHome, createSessionActivity, THREAD_ID } from './session-activity.
 import { captureGitBaseline, summarizeGitChanges } from './git-receipt.mjs';
 import { createAcceptanceTracker, parseAcceptanceTask } from './acceptance-receipt.mjs';
 import { threadOwner } from './task-store.mjs';
+import { openConversationRun } from './conversation-runs.mjs';
 
 const execFileAsync = promisify(execFile);
 const isWindows = process.platform === 'win32';
@@ -456,14 +457,17 @@ export async function executeCodex(binary, opts) {
   const activity = opts.ephemeral ? null : createSessionActivity();
   const knownThread = opts.mode === 'reply' ? normalizeThreadId(opts.threadId) : '';
   const acceptance = opts.acceptance && createAcceptanceTracker(opts.acceptance, opts.cwd);
-  const childOpts = acceptance ? {
+  let execution;
+  const childOpts = {
     ...opts,
     onEvent(event) {
-      acceptance.record(event);
+      acceptance?.record(event);
+      execution?.event(event);
       opts.onEvent?.(event);
     },
-  } : opts;
+  };
   let status = 'aborted';
+  let receipt;
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'codex-mcp-run-'));
   const file = path.join(dir, 'last-message.txt');
   try {
@@ -483,6 +487,7 @@ export async function executeCodex(binary, opts) {
       captureGitBaseline(opts.cwd, opts.signal),
       acceptance?.snapshot(),
     ]);
+    execution = await openConversationRun(opts);
     const result = await runChild(binary, args, childOpts, activity);
     const [gitChanges, acceptanceResult] = await Promise.all([
       summarizeGitChanges(baseline, dir),
@@ -492,8 +497,20 @@ export async function executeCodex(binary, opts) {
     let reply = result.reply;
     try { reply = (await readReply(file)) || reply; } catch (e) { result.errors.push(e.message); }
     status = result.failed ? 'aborted' : 'completed';
-    return { ...result, reply, gitChanges, acceptance: acceptanceResult };
+    const response = { ...result, reply, gitChanges, acceptance: acceptanceResult,
+      ...(execution && { executionId: execution.id, originConversationId: opts.originConversationId,
+        runId: opts.runId || execution.id }) };
+    if (execution) receipt = formatReceipt(response, binary);
+    return response;
+  } catch (error) {
+    if (execution) receipt = clipText(error.message, MAX_ERROR_BYTES);
+    throw error;
   } finally {
+    try {
+      await execution?.finish(status, receipt);
+    } catch (e) {
+      opts.onDiagnostic?.('无法保存 Codex Live 执行回执：' + e.message);
+    }
     try {
       await activity?.finish(status);
     } catch (e) {
@@ -575,6 +592,8 @@ function formatAcceptance(acceptance, failed) {
 export function formatReceipt(result, binary) {
   const meta = [];
   if (result.threadId) meta.push('thread_id: ' + result.threadId);
+  if (result.executionId) meta.push('execution_id: ' + result.executionId, 'run_id: ' + result.runId,
+    'origin_conversation_id: ' + result.originConversationId);
   if (binary?.versionText) meta.push('codex: ' + clipText(binary.versionText, 128));
   if (result.failed) meta.push('exit_code: ' + (result.code ?? 1));
   if (result.usage) {

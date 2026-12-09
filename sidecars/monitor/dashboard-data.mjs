@@ -5,6 +5,8 @@ import { checkDirectory } from '../../scripts/session-activity.mjs';
 import { taskBlockers, taskSummary } from '../../scripts/task-lifecycle.mjs';
 import { readTask, redact, TASK_ID, taskHome } from '../../scripts/task-store.mjs';
 import { taskTelemetry } from './task-telemetry.mjs';
+import { conversationId } from '../../scripts/conversation-origin.mjs';
+import { isInScope } from './conversation-scope.mjs';
 
 const PRIVATE_FIELD = /((?:["']?\b(?:request_key|dispatch_key|worker_token|key_?hash|authorization|api_key|token|(?:[a-z0-9]+_)*csrf_token|(?:[a-z0-9]+_)*ui_token)\b["']?)\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;"}&]+)/gi;
 const HOST_ADDRESS = /(?:\b(?:https?:\/\/)?(?:127\.0\.0\.1|localhost):\d{2,5}\b|\bANTIGRAVITY_LS_ADDRESS\s*=\s*[^\s,;"}]+)/gi;
@@ -40,6 +42,7 @@ function decisionCard(task, gate, now = Date.now()) {
     ...strings(gate, ['id', 'dispatchId', 'type', 'question', 'context', 'evidence', 'impact', 'requiredApprover', 'recommendedOption']),
     status: expired ? 'expired' : gate.status,
     task_id: task.id, task_title: taskTitle(task), createdAt: gate.createdAt,
+    origin_conversation_id: conversationId(task.originConversationId),
     expiresAt: gate.expiresAt, resolvedAt: gate.resolvedAt, blocking: !!gate.blocking,
     actionable: gate.status === 'pending' && !expired && gate.requiredApprover === 'user' && !task.cancelAt,
     options: gate.options?.map((option) => screenText(option, 512)) || [],
@@ -130,10 +133,15 @@ export function dashboardPage(params) {
   return { status, q: q.toLowerCase(), page };
 }
 
-export async function readDashboard({ status, q, page }) {
+export async function readDashboard({ status, q, page }, scope = { value: 'all' }) {
   scan ??= updateIndex().finally(() => { scan = undefined; });
   await scan;
-  const all = [...summaries.values()];
+  const indexed = [...summaries.values()];
+  const all = indexed.filter(({ row }) => isInScope(row.origin_conversation_id, scope));
+  const now = Date.now();
+  const otherDecisionCount = scope.value === 'conversation' ? indexed
+    .filter(({ row }) => row.origin_conversation_id && row.origin_conversation_id !== scope.origin)
+    .reduce((count, item) => count + item.gates.filter((gate) => gate.actionable && gate.expiresAt > now).length, 0) : 0;
   const counts = { running: 0, attention: 0, review: 0, completed: 0, errors: 0 };
   for (const { row } of all) {
     if (ACTIVE.has(row.status)) counts.running++;
@@ -146,11 +154,14 @@ export async function readDashboard({ status, q, page }) {
     (!q || [row.title, row.task_id, row.thread_id, row.run_id, row.status, row.cwd,
       new Date(row.updated_at).toLocaleDateString('sv-SE')].some((v) => String(v || '').toLowerCase().includes(q))));
   matches.sort((a, b) => priority(a) - priority(b) || b.updated_at - a.updated_at || a.task_id.localeCompare(b.task_id));
-  const gates = all.flatMap((item) => item.gates).filter((gate) => gate.actionable && gate.expiresAt > Date.now())
+  const gates = all.flatMap((item) => item.gates).filter((gate) => gate.actionable && gate.expiresAt > now)
     .sort((a, b) => a.createdAt - b.createdAt);
   return {
     tasks: matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), decisions: gates.slice(0, PAGE_SIZE), decisionCount: gates.length,
     total: matches.length, page, pageSize: PAGE_SIZE, counts, indexing: queue.size > 0,
+    otherDecisionCount,
+    origins: [...new Set(indexed.map(({ row }) => row.origin_conversation_id).filter(Boolean))],
+    pendingMessages: all.reduce((sum, { row }) => sum + row.pending_messages, 0),
   };
 }
 
@@ -180,9 +191,9 @@ function executionAttempts(task) {
   return [...attempts.values()].sort((a, b) => a.lastAt - b.lastAt);
 }
 
-export async function dashboardTask(id, withModel = false) {
+export async function dashboardTask(id, withModel = false, scope = { value: 'all' }) {
   const task = await readTask(id);
-  if (!task) return null;
+  if (!task || !isInScope(task.originConversationId, scope)) return null;
   const { row } = summarize(task);
   return {
     ...row, prompt: screenText(task.options.prompt, 32768), effort: screenText(task.options.effort, 40),
@@ -193,7 +204,7 @@ export async function dashboardTask(id, withModel = false) {
     events: task.events.map((item) => activityItem(item, row.last_error, row.dispatch_id)),
     messages: task.messages.map((item) => activityItem(item, row.last_error, row.dispatch_id)),
     receipts: (task.receipts?.length ? task.receipts : task.receipt ? [task.receipt] : []).map((receipt) => ({
-      ...strings(receipt, ['dispatchId', 'text']), at: receipt.at, cliExitCode: receipt.cliExitCode, turnCompleted: receipt.turnCompleted,
+      ...strings(receipt, ['dispatchId', 'text', 'executionId']), at: receipt.at, cliExitCode: receipt.cliExitCode, turnCompleted: receipt.turnCompleted,
     })),
     review: task.review ? {
       ...strings(task.review, ['dispatchId', 'evidence']), at: task.review.at, accepted: task.review.accepted,

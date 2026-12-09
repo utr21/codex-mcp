@@ -30,10 +30,20 @@
       <div class="row quota-header"><h2>订阅额度</h2><span id="quotaInfo" class="muted quota-info" aria-live="polite"></span><button id="queryQuotaBtn" type="button">查询额度</button></div>
       <div id="quotaBox" class="quota-body"><span class="muted">读取本机额度记录…</span></div>
     </section>
+    <div class="conversation-scope">
+      <div class="row scope-controls" role="group" aria-label="对话范围">
+        <button id="scopeCurrent" type="button" aria-pressed="true">当前对话</button>
+        <button id="scopeAll" type="button" aria-pressed="false">全部对话</button>
+        <span id="scopeStatus" class="muted"></span>
+      </div>
+      <select id="scopeFilter" aria-label="按对话筛选" hidden><option value="">所有记录</option></select>
+      <details id="scopeInfo" hidden><summary>对话标识</summary><div id="scopeIdentifier"></div></details>
+      <button id="otherDecisions" class="compact-button" type="button" hidden></button>
+    </div>
     <nav class="tabs" role="tablist" aria-label="Codex Live">
       <button type="button" role="tab" id="tab-execution" aria-controls="execution" aria-selected="true" data-tab="execution">执行</button>
       <button type="button" role="tab" id="tab-tasks" aria-controls="tasks" aria-selected="false" tabindex="-1" data-tab="tasks">任务</button>
-      <button type="button" role="tab" id="tab-messages" aria-controls="messages" aria-selected="false" tabindex="-1" data-tab="messages">消息</button>
+      <button type="button" role="tab" id="tab-messages" aria-controls="messages" aria-selected="false" tabindex="-1" data-tab="messages">消息 <span id="messageBadge" class="count" hidden></span></button>
       <button type="button" role="tab" id="tab-decisions" aria-controls="decisions" aria-selected="false" tabindex="-1" data-tab="decisions">决策 <span id="decisionBadge" class="count" hidden></span></button>
     </nav>
   </header>

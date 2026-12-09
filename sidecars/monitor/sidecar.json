@@ -5,7 +5,7 @@
   ],
   "restart_policy": "always",
   "display_name": "Codex Live",
-  "description": "Real-time step timeline, commands, file changes, and token usage monitor for local OpenAI Codex sessions.",
+  "description": "按 Antigravity 对话查看 Codex 执行日志、任务、消息、审批及用量。",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false

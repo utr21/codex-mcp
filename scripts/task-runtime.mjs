@@ -108,6 +108,7 @@ export async function attachTaskRunner(taskId, dispatchId) {
     : record.options.prompt;
   const options = {
     ...record.options, mode, threadId: known, waitQuota: true, managedTaskId: taskId, workerSettings: settings,
+    originConversationId: record.originConversationId, dispatchId, runId: record.runId, source: 'task',
     prompt: WORKER_GUIDANCE + '\n\n' + prompt,
   };
   const inflight = new Set();
@@ -254,6 +255,8 @@ export async function attachTaskRunner(taskId, dispatchId) {
         task.receipt = {
           dispatchId, at: now, text: safeReceipt(receipt, [dispatchKey, workerKey]),
           cliExitCode: result.code ?? null, turnCompleted: !!result.turnCompleted,
+          ...(task.originConversationId && { originConversationId: task.originConversationId }),
+          ...(result.executionId && { executionId: result.executionId }),
         };
         task.receipts = [...(task.receipts || []), task.receipt].slice(-8);
         task.acceptanceEvidence = evidenceStatus(task.options.acceptance, result.acceptance);

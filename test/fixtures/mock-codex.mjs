@@ -42,6 +42,7 @@ else if (args.includes('app-server')) {
   const thread = resuming ? args.at(-2) : '01999999-1654-7abc-8def-' + (worker?.slice(0, 12) || '0123456789ab');
   await trace({ kind: 'turn', task: worker || null, thread, resuming, sandbox: args[args.indexOf('-s') + 1], review: args.includes('review') });
   out({ type: 'thread.started', thread_id: thread });
+  out({ type: 'turn.started' });
   let bridge;
   try {
     if (worker && (resuming || /\b(?:QUESTION|TECH_GATE|USER_GATE|EXPIRING_GATE|DRAIN_GATE)\b/.test(prompt))) {
@@ -130,8 +131,10 @@ else if (args.includes('app-server')) {
       out({ type: 'turn.failed', error: { message: 'usage_limit_reached' } });
       process.exitCode = 75;
     } else {
-      out({ type: 'item.completed', item: { type: 'agent_message', text: 'Fixture task completed.' } });
-      if (!prompt.includes('NO_TURN_EVENT')) out({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } });
+      const marker = /SCOPE_[A-Z]+/.exec(prompt)?.[0];
+      out({ type: 'item.completed', item: { type: 'agent_message', text: marker || 'Fixture task completed.' } });
+      const input = marker === 'SCOPE_RUNNER' ? 111 : marker === 'SCOPE_MCP' ? 222 : 1;
+      if (!prompt.includes('NO_TURN_EVENT')) out({ type: 'turn.completed', usage: { input_tokens: input, output_tokens: 1 } });
     }
   } finally { bridge?.stdin.end(); }
 }
