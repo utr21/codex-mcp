@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { EFFORTS } from '../../scripts/codex-exec.mjs';
 import { conversationId } from '../../scripts/conversation-origin.mjs';
 import { readSessionActivity } from '../../scripts/session-activity.mjs';
 import { executionTitle } from '../../scripts/execution-title.mjs';
-import { readInitialSessionTitle } from './session-parser.mjs';
+import { readInitialSessionPrompt } from './session-parser.mjs';
 
 const LOG_NAME = /^task-\d{1,12}\.log$/;
-const START = /^\[(?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d\] 🚀 启动 Codex \(codex-cli [^()\r\n]{1,60}\) \| 模式=(run|reply|review) \| 模型=(.*?)(?: \| 档位=[a-z]+)? \| 沙箱=(?:read-only|workspace-write|danger-full-access)(?: \| thread_id=[\da-f-]{36})?$/i;
+const START = /^\[(?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d\] 🚀 启动 Codex \(codex-cli [^()\r\n]{1,60}\) \| 模式=(run|reply|review) \| 模型=(.*?)(?: \| 档位=([a-z]+))? \| 沙箱=(?:read-only|workspace-write|danger-full-access)(?: \| thread_id=[\da-f-]{36})?$/i;
 const STEP = /^\[((?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d)\] (\S+) (.+)$/;
 const THREAD = /^\[\d\d:\d\d:\d\d\] 🧵 会话已建立 thread_id=([a-f0-9-]{36})$/i;
 const MAX_BYTES = 256 * 1024;
@@ -57,7 +58,8 @@ function header(lines) {
     if (currentProgress && !progress) progress = currentProgress[1];
   }
   const id = ids.size === 1 ? [...ids][0] : null;
-  return id ? { id, model: start[2].slice(0, HEADER_CHARS), mode: start[1], title, progress } : null;
+  return id ? { id, model: start[2].slice(0, HEADER_CHARS), mode: start[1],
+    effort: EFFORTS.includes(start[3]) ? start[3] : '', title, progress } : null;
 }
 
 function finish(lines) {
@@ -103,7 +105,8 @@ async function readLog(origin, dir, name) {
         const launch = stat.birthtimeMs || stat.mtimeMs;
         const taskNumber = name.slice(5, -4);
         const base = { id: executionId(origin, name), thread_id: info.id, task_id: null, origin_conversation_id: origin,
-          model: info.model, title: info.title, mode: info.mode, progress: info.progress, taskNumber, source: 'agy-runner-log',
+          model: info.model, effort: info.effort, title: info.title, mode: info.mode, progress: info.progress,
+          taskNumber, source: 'agy-runner-log',
           status: ended?.status || 'unknown', startedAt: launch, updatedAt: stat.mtimeMs, receipt: ended?.receipt || '',
           revision: stamp, truncated: tailStart > 0 };
         // Only keep recent parsed entries. Full native thread data is separate
@@ -151,15 +154,18 @@ function withStatus(record, activity) {
   return { ...record, status: 'running' };
 }
 
-async function forDisplay(record, activity) {
+async function forDisplay(record, activity, includePrompt = false) {
   if (!record) return null;
   const { mode, title, progress, ...visible } = withStatus(record, activity);
-  const initialTitle = !title && mode === 'run' ? await readInitialSessionTitle(record.thread_id) : '';
-  const promptPreview = title || initialTitle || executionTitle(progress) || 'AGY 后台任务 ' + record.taskNumber;
-  return { ...visible, promptPreview, revision: record.revision + ':' + promptPreview };
+  // A resume may belong to another conversation. Never reuse its thread's first prompt.
+  const initialPrompt = mode === 'run' && (includePrompt || !title) ? await readInitialSessionPrompt(record.thread_id) : '';
+  const promptPreview = title || executionTitle(initialPrompt) || executionTitle(progress) || 'AGY 后台任务 ' + record.taskNumber;
+  const promptFull = includePrompt ? initialPrompt : '';
+  const promptRevision = promptFull ? createHash('sha256').update(promptFull).digest('hex') : '';
+  return { ...visible, promptPreview, promptFull, revision: [record.revision, promptPreview, promptRevision].join(':') };
 }
 
-export async function agyRunnerLogs(origin, id) {
+export async function agyRunnerLogs(origin, id, { includePrompt = false } = {}) {
   const dir = await taskLogDirectory(origin);
   if (!dir) return id ? null : [];
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error) => {
@@ -170,7 +176,7 @@ export async function agyRunnerLogs(origin, id) {
   const activity = await readSessionActivity().catch(() => new Map());
   if (id) {
     const name = names.find((entry) => executionId(origin, entry) === id);
-    return name ? forDisplay(await readLog(origin, dir, name), activity) : null;
+    return name ? forDisplay(await readLog(origin, dir, name), activity, includePrompt) : null;
   }
   const records = [];
   for (let i = 0; i < names.length; i += 8) {

@@ -84,7 +84,7 @@ export async function openConversationRun(options) {
   }
   const event = (type, rest = {}) => log('event_msg', { type, ...rest });
   log('session_meta', { id, timestamp: new Date(at).toISOString(), cwd: bounded(options.cwd, 2048) });
-  log('turn_context', { model: bounded(options.model, 128) });
+  log('turn_context', { model: bounded(options.model, 128), effort: options.effort });
   event('item_completed', { item: { type: 'UserMessage', content: [prompt] } });
   try { await publish(); }
   catch (error) { stream.end(); await drained; throw error; }

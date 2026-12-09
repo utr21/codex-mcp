@@ -222,6 +222,11 @@ def stale_response(page):
 def exercise(page, origin, token, temp, output):
     open_page(page, origin, token)
     until(lambda: page.eval("document.querySelector('#timeline').children.length >= 12"))
+    assert page.eval("document.querySelector('#metaBox .summary-meta').textContent.includes('思考强度 max')")
+    click(page, '#metaBox details summary')
+    assert page.eval("""document.querySelector('#metaBox details[open] .prompt').textContent ===
+        '核对 CSV 导出的字段和测试报告。\\n\\n检查样本输出、运行测试并记录结果。'""")
+    click(page, '#metaBox details summary')
     assert not (temp / 'rpc.jsonl').exists(), '打开侧栏触发了额度 RPC'
     for route in ('/api/dashboard', '/api/task?id=' + DECISION_TASK, '/api/session-history?id=' + THREAD):
         try:

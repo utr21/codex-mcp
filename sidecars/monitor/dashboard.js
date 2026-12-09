@@ -565,17 +565,18 @@ function renderExecution() {
   }
   const meta = detail.meta;
   const state = task?.status || meta.status;
+  const effort = meta.effort || task?.effort;
   const that = 'session-' + meta.id;
   const elapsed = meta.status === 'running' && meta.turnStartedAt
     ? Math.max(meta.durationSec, Math.floor((Date.now() - Date.parse(meta.turnStartedAt)) / 1000)) : meta.durationSec;
   replaceIfChanged(metaBox, JSON.stringify([meta.id, task?.task_id, state, meta.promptPreview, meta.promptFull, meta.model, meta.cwd,
-    task?.effort, task?.sandbox, meta.thread_id, meta.receipt]), () => {
+    effort, task?.sandbox, meta.thread_id, meta.receipt]), () => {
     const fragment = document.createDocumentFragment();
     const title = node('h2', 'wrap', task?.title || meta.promptPreview || 'Codex 会话');
     fragment.append(append(node('div', 'item-line'), title, pill(state)));
     const summaryLine = node('div', 'summary-meta');
     if (meta.model || task?.model) summaryLine.append(node('span', '', meta.model || task.model));
-    if (task?.effort) summaryLine.append(node('span', '', '推理 ' + task.effort));
+    if (effort) summaryLine.append(node('span', '', '思考强度 ' + effort));
     if (task?.sandbox) summaryLine.append(node('span', '', task.sandbox));
     if (summaryLine.children.length) fragment.append(summaryLine);
     const metrics = node('div', 'metric-row');
@@ -586,9 +587,9 @@ function renderExecution() {
       identifier('AGY 后台任务', meta.taskNumber),
       identifier('目录', meta.cwd));
     if (task?.timeLimitSec) parameters.append(node('span', 'muted', '执行时限 ' + duration(task.timeLimitSec)));
-    if (meta.promptFull) parameters.append(node('pre', 'prompt', meta.promptFull));
+    if (meta.promptFull) parameters.prepend(node('pre', 'prompt', meta.promptFull));
     if (task) parameters.append(button('查看任务详情', () => openTask(task.task_id), 'compact-button'));
-    fragment.append(disclosure('完整任务单与会话标识', parameters, that));
+    fragment.append(disclosure(meta.promptFull ? '完整任务单与会话标识' : '会话标识', parameters, that));
     if (meta.receipt) fragment.append(disclosure('执行回执', node('pre', 'prompt', meta.receipt), 'execution-receipt-' + meta.id));
     return fragment;
   });

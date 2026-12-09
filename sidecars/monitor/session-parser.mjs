@@ -2,14 +2,13 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { codexHome, readSessionActivity, THREAD_ID } from '../../scripts/session-activity.mjs';
-import { clipText } from '../../scripts/codex-exec.mjs';
-import { executionTitle } from '../../scripts/execution-title.mjs';
+import { clipText, EFFORTS } from '../../scripts/codex-exec.mjs';
 import { newTelemetry, observeTelemetry, telemetryView } from './model-telemetry.mjs';
 
 const INDEX_TTL_MS = 8_000;
 const EXTERNAL_ACTIVITY_MS = 30_000;
 const HEADER_BYTES = 96 * 1024;
-const INITIAL_TITLE_BYTES = 512 * 1024;
+const INITIAL_PROMPT_BYTES = 512 * 1024;
 const TAIL_BYTES = 96 * 1024;
 const READ_CHUNK_BYTES = 128 * 1024;
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -31,7 +30,7 @@ let activityExpires = 0;
 const headers = new Map();
 const parseCache = new Map();
 const scans = new Map();
-const initialTitles = new Map();
+const initialPrompts = new Map();
 
 export function getCodexSessionsDir() {
   return path.join(codexHome(), 'sessions');
@@ -136,7 +135,7 @@ async function getIndex() {
     changedPaths = new Set();
     headers.clear();
     parseCache.clear();
-    initialTitles.clear();
+    initialPrompts.clear();
     activityWork = undefined;
   }
   if (!indexWork) {
@@ -192,7 +191,7 @@ function windowEvents(buf, startsInFile = true) {
   return result;
 }
 
-function textContent(content) {
+function textContent(content, limit = 8192) {
   if (typeof content === 'string') return content.trim();
   if (!Array.isArray(content)) return '';
   const parts = [];
@@ -200,10 +199,10 @@ function textContent(content) {
   for (const part of content) {
     const text = typeof part === 'string' ? part : (part?.text ?? part?.output_text);
     if (typeof text !== 'string') continue;
-    const piece = text.slice(0, 8192 - chars);
+    const piece = text.slice(0, limit - chars);
     parts.push(piece);
     chars += piece.length;
-    if (chars >= 8192) break;
+    if (chars >= limit) break;
   }
   return parts.join('\n').trim();
 }
@@ -215,7 +214,7 @@ function short(text, max = 150) {
 
 function beginMetadata(entry) {
   return {
-    id: entry.id, cwd: '', model: '', startedAt: null, promptPreview: '', promptFull: '',
+    id: entry.id, cwd: '', model: '', effort: '', startedAt: null, promptPreview: '', promptFull: '',
     lastEventAt: 0, lifecycle: null, lifecycleAt: 0, turnStartedAt: 0,
     usage: null,
   };
@@ -233,8 +232,9 @@ function updateMetadata(meta, event, { headOnly = false } = {}) {
   } else if (event.type === 'world_state') {
     const model = p.state?.collaboration_mode?.model;
     if (!meta.model && typeof model === 'string') meta.model = clipText(model, 128);
-  } else if (event.type === 'turn_context' && typeof p.model === 'string') {
-    meta.model = clipText(p.model, 128);
+  } else if (event.type === 'turn_context') {
+    if (typeof p.model === 'string') meta.model = clipText(p.model, 128);
+    if (EFFORTS.includes(p.effort)) meta.effort = p.effort;
   } else if (event.type === 'event_msg') {
     if (p.type === 'thread_settings_applied' && typeof p.thread_settings?.model === 'string') {
       meta.model = clipText(p.thread_settings.model, 128);
@@ -250,7 +250,7 @@ function updateMetadata(meta, event, { headOnly = false } = {}) {
       meta.lifecycle = 'aborted';
       meta.lifecycleAt = ts;
     } else if (p.type === 'item_completed' && p.item?.type === 'UserMessage' && !meta.promptPreview) {
-      const full = textContent(p.item.content).trim();
+      const full = textContent(p.item.content, 16384);
       meta.promptPreview = short(full.replace(/^#+\s*/, ''), 110);
       meta.promptFull = clipText(full, 16384);
     } else if (!headOnly && p.type === 'token_count' && p.info?.total_token_usage) {
@@ -606,7 +606,8 @@ function detailView(entry, state, activity, maxSteps) {
   const start = raw.turnStartedAt || marker?.startedAt || Date.parse(raw.startedAt) || latest;
   const end = status === 'running' ? Date.now() : Math.max(raw.lifecycleAt || latest, marker?.finishedAt || 0);
   const meta = {
-    id: raw.id, cwd: raw.cwd, model: raw.model, status, promptPreview: raw.promptPreview, promptFull: raw.promptFull,
+    id: raw.id, cwd: raw.cwd, model: raw.model, effort: raw.effort, status,
+    promptPreview: raw.promptPreview, promptFull: raw.promptFull,
     startedAt: raw.startedAt, updatedAt: new Date(latest).toISOString(),
     turnStartedAt: new Date(start).toISOString(),
     durationSec: Math.max(0, Math.round((end - start) / 1000)),
@@ -676,19 +677,19 @@ export async function findSessionById(sessionId) {
   return entry ? parseSessionFile(entry.file) : null;
 }
 
-export async function readInitialSessionTitle(sessionId) {
+export async function readInitialSessionPrompt(sessionId) {
   if (!THREAD_ID.test(sessionId || '')) return '';
   const entry = await sessionEntry(sessionId);
   if (!entry) return '';
-  const saved = initialTitles.get(entry.file);
-  if (saved?.inode === entry.inode && (saved.title || saved.size === entry.size)) return saved.title;
+  const saved = initialPrompts.get(entry.file);
+  if (saved?.inode === entry.inode && (saved.prompt || saved.size === entry.size)) return saved.prompt;
   let handle;
   try {
     handle = await fsp.open(entry.file, 'r');
-    const buffer = await readWindow(handle, 0, Math.min(entry.size, INITIAL_TITLE_BYTES));
+    const buffer = await readWindow(handle, 0, Math.min(entry.size, INITIAL_PROMPT_BYTES));
     let verified = false;
     let turnId;
-    let title = '';
+    let prompt = '';
     for (const event of windowEvents(buffer)) {
       const p = event.payload;
       if (event.type === 'session_meta') {
@@ -702,17 +703,17 @@ export async function readInitialSessionTitle(sessionId) {
       }
       if (['turn_complete', 'task_complete', 'turn_aborted'].includes(p?.type)) break;
       if (p?.type === 'item_completed' && p.item?.type === 'UserMessage') {
-        title = executionTitle(textContent(p.item.content));
+        prompt = clipText(textContent(p.item.content, 65536), 65536);
         break;
       }
       if (p?.type === 'user_message') {
-        title = executionTitle(textContent(p.message));
-        if (title) break;
+        prompt = clipText(textContent(p.message), 65536);
+        if (prompt) break;
       }
     }
-    initialTitles.set(entry.file, { inode: entry.inode, size: entry.size, title });
-    if (initialTitles.size > 256) initialTitles.delete(initialTitles.keys().next().value);
-    return title;
+    initialPrompts.set(entry.file, { inode: entry.inode, size: entry.size, prompt });
+    if (initialPrompts.size > 64) initialPrompts.delete(initialPrompts.keys().next().value);
+    return prompt;
   } catch {
     return '';
   } finally {

@@ -84,7 +84,7 @@ if (scenario !== 'empty') {
   const line = (type, payload, timestamp = iso) => JSON.stringify({ timestamp, type, payload });
   const lines = [
     line('session_meta', { id: thread, cwd, timestamp: iso }),
-    line('turn_context', { model: 'gpt-6.2-sol' }),
+    line('turn_context', { model: 'gpt-6.2-sol', effort: 'max' }),
     line('event_msg', { type: 'turn_started', turn_id: 'fixture-turn', model_context_window: 32000 }),
     line('event_msg', { type: 'item_completed', item: { type: 'UserMessage', content: [
       { text: '核对 CSV 导出的字段和测试报告。\n\n检查样本输出、运行测试并记录结果。' }] } }),

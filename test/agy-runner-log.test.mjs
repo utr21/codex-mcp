@@ -36,8 +36,9 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   await fs.writeFile(path.join(activityDir(), randomUUID() + '.json'),
     JSON.stringify({ threadId: thread, pid: process.pid, startedAt: Date.now(), status: 'running' }));
   const logA = path.join(folderA, 'task-701.log');
+  const launchWithEffort = launch.replace(' | 沙箱=', ' | 档位=max | 沙箱=');
   await Promise.all([
-    fs.writeFile(logA, launch + started + command('MARK-A')),
+    fs.writeFile(logA, launchWithEffort + started + command('MARK-A')),
     fs.writeFile(path.join(folderB, 'task-701.log'), launch + started + command('MARK-B') + outcome),
     fs.writeFile(path.join(folderA, 'task-702.log'), started + command('UNRECOGNIZED')),
     fs.writeFile(path.join(folderA, 'task-703.log'), launch +
@@ -50,6 +51,8 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   assert.equal(a[0].status, 'running');
   assert.equal(b[0].status, 'completed');
   assert.equal(a[0].promptPreview, 'AGY 后台任务 701');
+  assert.equal(a[0].effort, 'max');
+  assert.equal(b[0].effort, '');
   assert.equal(await agyRunnerLogs(originB, a[0].id), null);
   assert.equal(await agyRunnerLogs('../private', a[0].id), null);
   const current = await agyRunnerLogs(originA, a[0].id);
@@ -69,9 +72,11 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
 
   const launchReply = launch.replace('模式=run', '模式=reply');
   const logB = path.join(folderB, 'task-701.log');
+  const fullPrompt = '工作目录：样例目录\n目标：核对原始报表。请仅检查输出。\n\n' +
+    '保留原样的长正文。'.repeat(1000) + '\n最后一行。';
   await Promise.all([
     fs.appendFile(sameThread, event('turn_context', { instructions: 'x'.repeat(130000) }) + event('event_msg', {
-      type: 'item_completed', item: { type: 'UserMessage', content: ['工作目录：样例目录\n目标：核对原始报表。请仅检查输出。'] },
+      type: 'item_completed', item: { type: 'UserMessage', content: [fullPrompt] },
     })),
     fs.writeFile(logB, launchReply + started + `[${now}] 💬 步骤 #1 阶段播报: 我会验证新的导出格式。\n` + outcome),
   ]);
@@ -83,9 +88,18 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   }
   const titledB = await agyRunnerLogs(originB, b[0].id);
   assert.equal(titledA.promptPreview, '核对原始报表');
+  assert.equal(agyRunnerDetail(titledA).meta.effort, 'max');
+  assert.equal(titledA.promptFull, '');
+  const withPrompt = await agyRunnerLogs(originA, a[0].id, { includePrompt: true });
+  assert.equal(agyRunnerDetail(withPrompt).meta.promptFull, fullPrompt);
   assert.equal(titledB.promptPreview, '我会验证新的导出格式。');
+  assert.equal((await agyRunnerLogs(originB, b[0].id, { includePrompt: true })).promptFull, '');
   assert.equal(titledA.taskNumber, '701');
   assert.notEqual(titledA.revision, updated.revision);
   await fs.writeFile(logB, launchReply + `[${now}] 🏷️ 本次任务：复核第二批样本\n` + started + outcome);
   assert.equal((await agyRunnerLogs(originB, b[0].id)).promptPreview, '复核第二批样本');
+  await fs.writeFile(logA, launchWithEffort + `[${now}] 🏷️ 本次任务：核对原始报表…\n` + started + outcome);
+  const titledRun = await agyRunnerLogs(originA, a[0].id, { includePrompt: true });
+  assert.equal(titledRun.promptPreview, '核对原始报表…');
+  assert.equal(titledRun.promptFull, fullPrompt);
 });
