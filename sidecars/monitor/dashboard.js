@@ -1260,7 +1260,7 @@ function renderScope() {
   $('scopeInfo').hidden = !origin;
   replaceIfChanged($('scopeIdentifier'), origin, () => identifier('AGY 对话', origin) || document.createDocumentFragment());
   $('scopeStatus').textContent = current && !hostConversation ? '未取得对话标识'
-    : dashboard?.counts.running ? dashboard.counts.running + ' 个任务运行中' : current ? '随 AGY 切换' : '';
+    : dashboard?.counts.running ? dashboard.counts.running + ' 个任务运行中' : '';
   const other = current ? dashboard?.otherDecisionCount || 0 : 0;
   $('otherDecisions').hidden = !other;
   $('otherDecisions').textContent = other ? '其他对话有 ' + other + ' 项待审批' : '';
