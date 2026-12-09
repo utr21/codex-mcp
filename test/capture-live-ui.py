@@ -222,7 +222,7 @@ def stale_response(page):
 def exercise(page, origin, token, temp, output):
     open_page(page, origin, token)
     until(lambda: page.eval("document.querySelector('#timeline').children.length >= 12"))
-    assert page.eval("document.querySelector('#metaBox .summary-meta').textContent.includes('思考强度 max')")
+    assert page.eval("document.querySelector('#metaBox .summary-meta span:nth-child(2)').textContent") == 'max'
     click(page, '#metaBox details summary')
     assert page.eval("""document.querySelector('#metaBox details[open] .prompt').textContent ===
         '核对 CSV 导出的字段和测试报告。\\n\\n检查样本输出、运行测试并记录结果。'""")

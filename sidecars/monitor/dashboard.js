@@ -576,7 +576,7 @@ function renderExecution() {
     fragment.append(append(node('div', 'item-line'), title, pill(state)));
     const summaryLine = node('div', 'summary-meta');
     if (meta.model || task?.model) summaryLine.append(node('span', '', meta.model || task.model));
-    if (effort) summaryLine.append(node('span', '', '思考强度 ' + effort));
+    if (effort) summaryLine.append(node('span', '', effort));
     if (task?.sandbox) summaryLine.append(node('span', '', task.sandbox));
     if (summaryLine.children.length) fragment.append(summaryLine);
     const metrics = node('div', 'metric-row');
