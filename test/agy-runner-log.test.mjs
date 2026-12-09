@@ -54,6 +54,8 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   assert.equal(await agyRunnerLogs('../private', a[0].id), null);
   const current = await agyRunnerLogs(originA, a[0].id);
   const firstId = current.steps[0].idx;
+  assert.equal(current.steps[0].stepNumber, 1);
+  assert.notEqual(firstId, current.steps[0].stepNumber);
   assert.deepEqual(agyRunnerDetail(current).steps.map(({ command }) => command), ['MARK-A']);
   const { receipt } = (await agyRunnerLogs(originB, b[0].id));
   assert.equal(receipt, '本次执行已完成');
@@ -62,6 +64,7 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   assert.equal(updated.steps[0].idx, firstId);
   const history = agyRunnerHistory(updated, { before: Number.MAX_SAFE_INTEGER, kind: 'command_tools', q: 'mark-a' });
   assert.deepEqual(history.steps.map(({ command }) => command), ['MARK-A', 'MARK-A-NEW']);
+  assert.deepEqual(history.steps.map(({ stepNumber }) => stepNumber), [1, 2]);
   assert.equal(agyRunnerHistory(updated, { step: firstId }).command, 'MARK-A');
 
   const launchReply = launch.replace('模式=run', '模式=reply');

@@ -123,7 +123,8 @@ async function readLog(origin, dir, name) {
           const at = new Date(stat.mtimeMs);
           at.setHours(hours % 24, minutes, seconds, 0);
           if (at.getTime() > stat.mtimeMs + 60_000) at.setDate(at.getDate() - 1);
-          steps.push({ idx: offsets[i], kind, ts: at.toISOString(), title: command || text, detail: text,
+          steps.push({ idx: offsets[i], stepNumber: steps.length + 1, kind, ts: at.toISOString(),
+            title: command || text, detail: text,
             ...(command && { command }),
             ...(exit && { exitCode: Number(exit[1]) }) });
         }

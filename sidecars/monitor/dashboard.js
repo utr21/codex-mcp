@@ -673,9 +673,10 @@ function renderLog(row) {
   type.title = label;
   const name = node('span', 'log-title ellip', row.title);
   name.title = row.title;
-  const heading = append(node('div', 'log-head'), type, node('span', 'log-id', '#' + row.idx), name,
+  const stepLabel = '第 ' + (row.stepNumber ?? row.idx) + ' 步';
+  const heading = append(node('div', 'log-head'), type, node('span', 'log-id', stepLabel), name,
     node('time', '', time(row.ts, true)));
-  heading.setAttribute('aria-label', label + ' ' + row.title);
+  heading.setAttribute('aria-label', stepLabel + '，' + label + ' ' + row.title);
   log.append(heading);
   if (row.detail || row.command || row.files?.length || Number.isInteger(row.exitCode)) {
     const action = row.kind === 'command' && Number.isInteger(row.exitCode) ? '退出码 ' + row.exitCode + ' · 展开命令与输出' :

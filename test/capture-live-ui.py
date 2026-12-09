@@ -322,6 +322,7 @@ def exercise(page, origin, token, temp, output):
     log_order = "[...document.querySelectorAll('#timeline .log')].map(row => Number(row.dataset.key.split(':')[0]))"
     steps = page.eval(log_order)
     assert len(steps) > 1 and steps == sorted(steps, reverse=True)
+    assert page.eval("document.querySelector('#timeline .log-id').textContent") == f'第 {steps[0]} 步'
     click(page, '#orderBtn')
     assert page.eval("document.querySelector('#orderBtn').textContent === '最新在后'")
     assert page.eval(log_order) == steps[::-1]
