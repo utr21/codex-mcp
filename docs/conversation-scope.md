@@ -8,6 +8,8 @@ Antigravity 2.39.0 的 Sidecar SDK 将宿主提供的 `conversationId` 暴露为
 | 普通 MCP | 当前调用显式传入 `origin_conversation_id` | 准备启动 CLI 时创建独立执行记录，`thread.started` 到达时记录实际会话 |
 | 后台 Runner | 启动参数 `--origin-conversation-id` | 启动参数验证后取值，额度恢复继续使用同一归属 |
 
+AGY 自身启动后台 Runner 时，即使遗漏显式参数，也会把进展写入该对话专属的后台任务日志。Codex Live 识别日志中的 Runner 启动记录和 Codex 会话 ID，就地显示该次执行的进度与回执。此方式也能读取仍在运行的旧任务。它显示 AGY 后台日志中实际包含的信息，更多原生详情可从全局会话查看。
+
 Sidecar 注入的对话是视图上下文。MCP 服务可能被多个 AGY 聊天共享，Runner 的启动环境也不假设永远包含其发起对话。Skill 在宿主或用户提供确切标识时显式传递，缺少可靠标识则保留未关联。工作目录、最近活跃对话和唤醒目标均不用于推断归属。
 
 ## 数据范围

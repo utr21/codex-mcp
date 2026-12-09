@@ -196,9 +196,3 @@ export async function listConversationRuns(origin, taskId = null) {
   rows.sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt);
   return rows;
 }
-
-export async function conversationRuns(origin, page, taskId) {
-  const rows = await listConversationRuns(origin, taskId);
-  return { sessions: rows.slice((page - 1) * 20, page * 20).map(({ id, status, promptPreview, thread_id, task_id }) =>
-    ({ id, status, promptPreview, thread_id, task_id })), more: rows.length > page * 20 };
-}

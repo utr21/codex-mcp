@@ -709,7 +709,9 @@ function renderTimeline() {
   if ($('historyMore').parentElement !== historySlot) historySlot.append($('historyMore'));
   const follow = $('followBtn');
   const frozenEnd = frozen?.at(-1)?.idx;
-  const count = frozenEnd ? Math.max(0, (live.at(-1)?.idx || frozenEnd) - frozenEnd) : 0;
+  const count = !frozenEnd ? 0 : displayedSession?.meta?.source === 'agy-runner-log'
+    ? live.filter(({ idx }) => idx > frozenEnd).length
+    : Math.max(0, (live.at(-1)?.idx || frozenEnd) - frozenEnd);
   follow.hidden = (!browsingHistory || !!logQuery) && (!count || following);
   follow.textContent = count ? '回到最新 · +' + count : '回到最新';
   const latest = live.at(-1)?.idx || 0;

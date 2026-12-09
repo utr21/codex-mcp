@@ -488,6 +488,7 @@ export async function executeCodex(binary, opts) {
       acceptance?.snapshot(),
     ]);
     execution = await openConversationRun(opts);
+    if (execution) opts.onConversationExecution?.(execution.id);
     const result = await runChild(binary, args, childOpts, activity);
     const [gitChanges, acceptanceResult] = await Promise.all([
       summarizeGitChanges(baseline, dir),

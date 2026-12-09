@@ -273,6 +273,7 @@ async function main() {
             managed?.onEvent(event);
             progress(event);
           },
+          onConversationExecution: (id) => logStep('📌', 'Codex Live execution_id=' + id),
           onChild: managed?.onChild,
           onStop: (reason) => logStep('⏰', reason.message + '，正在终止 Codex 进程树'),
           onDiagnostic: (message) => console.error('[codex-runner] ' + message),

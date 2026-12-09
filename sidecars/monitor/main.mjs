@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { readCodexQuota } from './quota.mjs';
 import { listRecentSessions, findSessionById, parseSessionFile, readSessionHistory } from './session-parser.mjs';
-import { conversationOrigins, conversationRun, conversationRuns } from '../../scripts/conversation-runs.mjs';
+import { conversationOrigins, conversationRun, listConversationRuns } from '../../scripts/conversation-runs.mjs';
+import { agyRunnerDetail, agyRunnerHistory, agyRunnerLogs } from './agy-runner-log.mjs';
 import { readScope, isInScope } from './conversation-scope.mjs';
 import { taskSummary } from '../../scripts/task-lifecycle.mjs';
 import { resolveDecision } from '../../scripts/task-gates.mjs';
@@ -198,9 +199,13 @@ async function start() {
       if (scope.value !== 'all') {
         const taskId = url.searchParams.get('task_id');
         if (taskId !== null && !TASK_ID.test(taskId)) return json(res, 400, { error: '无效任务 ID。' });
-        const runs = await conversationRuns(scope.origin, page, taskId);
-        return conditioned(req, res, { ...runs, sessions: runs.sessions.map((run) =>
-          ({ ...run, promptPreview: screenText(run.promptPreview, 180) })) });
+        const [structured, background] = await Promise.all([listConversationRuns(scope.origin, taskId),
+          !taskId && scope.origin ? agyRunnerLogs(scope.origin) : []]);
+        const runs = structured.concat(background).sort((a, b) =>
+          Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt);
+        return conditioned(req, res, { more: runs.length > page * 20,
+          sessions: runs.slice((page - 1) * 20, page * 20).map(({ id, status, promptPreview, thread_id, task_id }) =>
+            ({ id, status, thread_id, task_id, promptPreview: screenText(promptPreview, 180) })) });
       }
       const sessions = await listRecentSessions({ limit: 21, offset: (page - 1) * 20, paged: true });
       return conditioned(req, res, { sessions: sessions.slice(0, 20)
@@ -222,8 +227,10 @@ async function start() {
       res.once('close', onClose);
       try {
         const execution = await conversationRun(scope.origin, id);
+        const fallback = !execution && scope.origin ? await agyRunnerLogs(scope.origin, id) : null;
         const data = scope.value === 'all' || execution
-          ? await readSessionHistory(id, { before, q, kind, step, signal: controller.signal, execution }) : null;
+          ? await readSessionHistory(id, { before, q, kind, step, signal: controller.signal, execution })
+          : fallback ? agyRunnerHistory(fallback, { before, q, kind, step }) : null;
         if (!data) return json(res, 404, { error: '会话或日志条目不存在。' });
         return json(res, 200, step ? displayStep(data) : { ...data, steps: data.steps.map(displayStep) });
       } catch (error) {
@@ -236,8 +243,9 @@ async function start() {
     if (url.pathname === '/api/session') {
       const id = url.searchParams.get('id');
       const execution = await conversationRun(scope.origin, id);
+      const fallback = !execution && scope.origin && THREAD_ID.test(id || '') ? await agyRunnerLogs(scope.origin, id) : null;
       const data = scope.value === 'all' ? await findSessionById(id)
-        : execution ? await parseSessionFile(execution.file, { execution }) : null;
+        : execution ? await parseSessionFile(execution.file, { execution }) : fallback ? agyRunnerDetail(fallback) : null;
       if (!data) return json(res, 404, { error: 'session not found' });
       const { meta } = data;
       return conditioned(req, res, { ...data, meta: { ...meta, cwd: screenText(meta.cwd), model: screenText(meta.model),
