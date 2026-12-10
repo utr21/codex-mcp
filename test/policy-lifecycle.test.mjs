@@ -23,10 +23,12 @@ test('冻结计划、重复创建、Handoff 与独立 accept 门实际接线',as
   // 独立模块的工作另测；此处仅用管理侧测试夹具验证最终控制点，不能作为插件生产宿主的证据。
   const pass={version:2,taskId:task.id,planHash:pin,source:'independent',hostId:'fixture',accepted:true,status:'PASS',observedThreadId:threadId,dispatchId,
     checks:[{id:'artifact',type:'file',status:'PASS'}]};
-  for(const change of [{source:'self'},{dispatchId:randomUUID()},{observedThreadId:randomUUID()},{planHash:'bad'},{hostId:null},{checks:[]},{checks:[...pass.checks,...pass.checks]}]){
+  for(const change of [{source:'self'},{dispatchId:randomUUID()},{observedThreadId:randomUUID()},{threadId:randomUUID()},{planHash:'bad'},{hostId:null},{checks:[]},{checks:[...pass.checks,...pass.checks]}]){
     await updateTask(task.id,r=>{r.independentAcceptance={...pass,...change};return r;});await assert.rejects(approve,/独立 PASS/);
   }
-  await updateTask(task.id,r=>{r.independentAcceptance=pass;return r;});await approve();
+  await updateTask(task.id,r=>{r.independentAcceptance=pass;r.dispatch.id=randomUUID();return r;});
+  await assert.rejects(approve,/独立 PASS/);
+  await updateTask(task.id,r=>{r.dispatch.id=dispatchId;return r;});await approve();
   assert.equal((await readTask(task.id)).status,'accepted');
 });
 test('手动任务冻结全局独立约束，缺少或丢失计划拒绝启动及文字验收',async t=>{

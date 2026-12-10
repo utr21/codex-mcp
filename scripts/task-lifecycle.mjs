@@ -355,7 +355,8 @@ export async function reviewTask(id, key, accepted, evidence, dispatchId) {
       const required=plan.checks.filter(c=>c.required!==false);
       const checks=Array.isArray(receipt?.checks)?receipt.checks:[];
       if (!receipt || receipt.version!==2 || receipt.planHash!==pinned || receipt.taskId!==task.id ||
-          receipt.dispatchId!==dispatchId || !task.threadId || verifiedThread!==task.threadId ||
+          receipt.dispatchId!==dispatchId || task.dispatch?.id!==dispatchId || !task.threadId || verifiedThread!==task.threadId ||
+          (receipt.threadId!=null && receipt.threadId!==task.threadId) ||
           (plan.threadId && plan.threadId!==task.threadId) || receipt.source!=='independent' ||
           typeof receipt.hostId!=='string' || !receipt.hostId.trim() || receipt.accepted!==true || receipt.status!=='PASS' ||
           new Set(checks.map(c=>c?.id)).size!==checks.length ||
