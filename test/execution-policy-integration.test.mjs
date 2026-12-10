@@ -44,7 +44,7 @@ test('原会话恢复不因文件改动扩大权限、不会隐式更换后端',
 test('旧会话没有权限证据不隐式继承全权限；长期任务保留明确覆盖',async t=>{
   const {project}=await fixture(t);
   assert.equal((await resumePolicy(randomUUID(),project,resolvePolicy('mcp'))).values.sandbox,'read-only');
-  assert.equal((await resumePolicy(randomUUID(),project,resolvePolicy('mcp',{explicit:{sandbox:'workspace-write'}}),{sandbox:'workspace-write'})).values.sandbox,'workspace-write');
+  await assert.rejects(resumePolicy(randomUUID(),project,resolvePolicy('mcp',{explicit:{sandbox:'workspace-write'}}),{sandbox:'workspace-write'}),/缺少可信原会话权限记录.*未继续运行/);
 });
 test('真实目录声明与真实执行值分离；不为模型选择发起新轮次',()=>{
   const rows=normalizeCatalog([{model:'gpt-6.2-astra',supportedReasoningEfforts:[{reasoningEffort:'ultra'}]}]);
