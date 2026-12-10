@@ -840,6 +840,7 @@ async function readTaskDetail(id, signal, runtime = false) {
   taskDetails.set(id, task);
   if (taskDetails.size > 16) taskDetails.delete(taskDetails.keys().next().value);
   if (currentTask === id) activeDetail = task;
+  v112WatchTask(task);
   return task;
 }
 
@@ -962,6 +963,7 @@ function renderTaskBody(parent, task) {
     actions.append(button('消息', () => { selectTask(task.task_id); setTab('messages'); }),
       button('决策', () => { selectTask(task.task_id); setTab('decisions'); }),
       button('复制处理指令', () => copyText(handlingInstruction(task))));
+    actions.append(button('任务控制与交接', () => openV112('task', task.task_id)));
     fragment.append(actions);
     const technical = append(node('div', 'identifiers'), identifier('任务', task.task_id), identifier('批次', task.run_id),
       identifier('会话', task.thread_id), identifier('派发', task.dispatch_id), identifier('目录', task.cwd),
@@ -985,9 +987,9 @@ function renderTaskBody(parent, task) {
         identifier('派发', attempt.dispatchId))));
       fragment.append(disclosure('执行尝试 · ' + task.attempts.length, attempts, 'attempts-' + task.task_id));
     }
-    if (task.acceptance?.commands.length || task.acceptance?.artifacts.length) {
+    if (task.acceptance?.commands?.length || task.acceptance?.artifacts?.length) {
       fragment.append(disclosure('验收计划', node('pre', 'prompt',
-        [...task.acceptance.commands, ...task.acceptance.artifacts].join('\n')), 'accept-plan-' + task.task_id));
+        [...(task.acceptance.commands || []), ...(task.acceptance.artifacts || [])].join('\n')), 'accept-plan-' + task.task_id));
     }
     const errors = errorEntries(task);
     if (errors.length) fragment.append(disclosure('错误记录 · ' + errors.length, append(node('div'), ...errors), 'errors-' + task.task_id));
@@ -1304,6 +1306,7 @@ function changeScope(all, filter = allFilter) {
   allFilter = filter;
   preference('all-conversations', showAll);
   preference('all-conversations-filter', filter);
+  if ($('v112Dialog').open) $('v112Dialog').close();
   scopeRevision++;
   requestGeneration++;
   refreshJob?.abort();
@@ -1463,6 +1466,286 @@ document.addEventListener('visibilitychange', () => {
     void loadQuota();
   }
 });
+
+// Codex Live 1.12: controls deliberately share the authenticated dashboard script and CSP.
+const v112Fields = Object.freeze({
+  model: ['模型'], effort: ['思考强度', ['low','medium','high','xhigh','max','ultra']],
+  sandbox: ['沙箱', ['read-only','workspace-write','danger-full-access']],
+  channel: ['通道', ['auto','mcp','runner','task']], backend: ['后端', ['exec','app-server']],
+  timeoutSec: ['超时（秒）'], independentReview: ['独立验收', ['true','false']],
+  handoff: ['结构化交接', ['true','false']], maxReworks: ['最多返工次数'],
+});
+const v112Source = {default:'插件默认',global:'全局',project:'项目',confirmed:'已冻结',explicit:'本次任务','foreground-limit':'前台时限'};
+const v112Actions = {queue:'排队补充指令',steer:'向当前轮次补充指令',interrupt:'中断当前轮次'};
+const v112States = {received:'已收到',queued:'已登记，待投递',pending:'待投递',dispatching:'投递中，执行未确认',claimed:'已领取，执行未确认',submitted:'已提交，执行未确认',delivered:'已投递，执行未确认',interrupted:'已记录中断',not_supported:'不支持',failed:'投递失败',unknown:'结果未知',cancelled:'已取消'};
+const v112Pending = new Map();
+let v112Session;
+const v112Object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+const v112Text = (x, max=240) => (typeof x === 'string' || Number.isFinite(x) || typeof x === 'boolean') ? String(x).slice(0,max) : '';
+function v112Json(x) {
+  try { return JSON.stringify(x, (k,v) => /(?:password|secret|authorization|(?:api|request|dispatch)[_-]?key|^(?:worker|ui)[_-]?token$)/i.test(k)
+    ? '[已隐藏]' : typeof v === 'string' ? v.slice(0,1600) : Array.isArray(v) ? v.slice(0,64) : v, 2).slice(0,16000); }
+  catch { return '无法显示'; }
+}
+function v112Select(items, value) {
+  const el = node('select');
+  for (const [id,label] of items) { const o = node('option','',label); o.value = id; el.append(o); }
+  el.value=value; return el;
+}
+function v112Row(label, el) { return append(node('label','v112-field'),node('span','muted',label),el); }
+function v112Current(s) { return v112Session === s && $('v112Dialog').open && s.generation === scopeRevision; }
+function v112Writable(task) {
+  return !showAll && !!hostConversation && task?.origin_conversation_id === hostConversation;
+}
+function v112Note(s,text) { if (v112Current(s)) $('v112Note').textContent = text; }
+async function v112Post(url,body) {
+  const resp=await request(scopedUrl(url),{method:'POST',headers:{'Content-Type':'application/json','x-sidecar-token':token},
+    body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
+  let data; try { data=await resp.json(); } catch {}
+  if (!resp.ok) {
+    const e=new Error(v112Text(data?.error)||'宿主拒绝或未完成请求（HTTP '+resp.status+'）');
+    e.definitive=[400,401,403,404,405,413,422].includes(resp.status) ||
+      (resp.status===409 && (url!=='/api/v112/control' || data?.recorded===false));
+    throw e;
+  }
+  return data;
+}
+function v112Policy(policy) {
+  const box=node('div','v112-facts');
+  if (!v112Object(policy?.values)) return node('p','muted','无已记录的配置快照。');
+  for (const [key,[label]] of Object.entries(v112Fields)) {
+    if (!Object.hasOwn(policy.values,key)) continue;
+    const val=policy.values[key], src=policy.sources?.[key];
+    box.append(node('span','muted',label),node('span','wrap',(val===null?'跟随 Codex':v112Text(val))+' · '+(v112Source[src]||v112Text(src)||'来源未知')));
+  }
+  if (policy.route) box.append(node('span','muted','路由'),node('span','wrap',[policy.route.channel,policy.route.reason].map(x=>v112Text(x)).filter(Boolean).join(' · ')));
+  return box;
+}
+function v112Evidence(section,title,data,missing,copy=false) {
+  const details=node('details','v112-section');
+  details.append(node('summary','',title));
+  if (v112Object(data) || Array.isArray(data)) {
+    const display=v112Json(data);
+    details.append(node('pre','prompt',display));
+    if (copy) details.append(button('复制当前显示的交接记录',()=>copyText(display)));
+  } else details.append(node('p','muted',missing));
+  section.append(details);
+}
+function v112Ledger(control) {
+  const rows=new Map();
+  // requests 是宿主持久状态；receipts 补充已观测的回执，不显示指令正文。
+  for (const source of [control?.receipts,control?.requests]) {
+    if (!Array.isArray(source)) continue;
+    for (const r of source.slice(-24)) {
+      if (!v112Object(r)||typeof r.request_id!=='string'||!r.request_id) continue;
+      const old=rows.get(r.request_id)||{};
+      rows.set(r.request_id,{...old,...r,at:Math.max(Number(old.at)||0,Number(r.at)||0)});
+    }
+  }
+  return [...rows.values()].sort((a,b)=>a.at-b.at);
+}
+function v112Receipts(control) {
+  const list=node('div','v112-reading');
+  const receipts=v112Ledger(control);
+  if (!receipts.length) list.append(node('p','muted','没有动态指令回执。'));
+  for (const item of receipts.slice(-16).reverse()) {
+    if (!v112Object(item)) continue;
+    list.append(node('p','wrap',[
+      v112Actions[item.action]||v112Text(item.action),Object.hasOwn(v112States,item.state)?v112States[item.state]:'状态未知','模型行为未验证',
+      v112Text(item.request_id),v112Text(item.evidence) || v112Text(item.reason)].filter(Boolean).join(' · ')));
+  }
+  return list;
+}
+function v112Key(task) { return 'codex-live-v112-op:'+hostConversation+':'+task.task_id; }
+function v112Lock(key,id) {
+  if (id) v112Pending.set(key,id); else v112Pending.delete(key);
+  try { if (id) sessionStorage.setItem(key,id); else sessionStorage.removeItem(key); } catch {}
+}
+function v112GetLock(key) {
+  try { return v112Pending.get(key)||sessionStorage.getItem(key)||''; } catch { return v112Pending.get(key)||''; }
+}
+function v112Section(body,title) {
+  const sec=node('section','v112-section');sec.append(node('h3','',title));body.append(sec);return sec;
+}
+function v112ActionsFor(task) {
+  const control=task.v112?.control;
+  if (!v112Writable(task) || !control || !Array.isArray(control.actions) || !task.thread_id || !task.dispatch_id) return [];
+  return Object.keys(v112Actions).filter(a=>control.actions.includes(a) &&
+    (a==='queue' || (control.backend==='app-server' && !!control.turn_id)));
+}
+function v112Binding(task) {
+  const c=task?.v112?.control;
+  return JSON.stringify([task?.dispatch_id,task?.thread_id,c?.turn_id,c?.backend,v112ActionsFor(task)]);
+}
+function v112WatchTask(task) {
+  const s=v112Session;
+  if (!s || s.mode!=='task' || !v112Current(s) || s.id!==task.task_id || !s.binding || s.binding===v112Binding(task)) return;
+  s.stale=true;
+  for (const el of $('v112Body').querySelectorAll('select,textarea,input,[data-control-submit]')) el.disabled=true;
+  if (!s.busy) v112Note(s,'任务的派发、活动轮次或能力已变化。请重新读取任务与回执，再确认操作。');
+}
+function v112DrawTask(s,task) {
+  s.binding=v112Binding(task);s.stale=false;
+  const body=$('v112Body'),v=task.v112||{},control=v.control||{};
+  body.replaceChildren();
+  body.append(node('p','muted wrap',[task.title,task.task_id].filter(Boolean).join(' · ')));
+  const section=v112Section(body,'动态干预');
+  section.append(node('p','muted wrap',control.backend?'执行后端：'+v112Text(control.backend):'当前执行后端未确认。'));
+  const available=v112ActionsFor(task), key=v112Key(task), lock=v112GetLock(key);
+  // Release a transport-uncertainty lock only after a matching persisted host receipt.
+  if (lock && v112Ledger(control).some(r=>r.request_id===lock && Object.hasOwn(v112States,r.state))) v112Lock(key,'');
+  const unresolved=v112GetLock(key);
+  if (unresolved) section.append(node('p','warning wrap','上次请求 '+unresolved+' 的结果待核查，未自动重发。'));
+  section.append(v112Receipts(control));
+  if (!available.length) section.append(node('p','muted wrap', !v112Writable(task)?'仅当前关联对话可控制其任务。':
+    (v112Text(control.reason)||'宿主未公布可用操作；未发送指令。')));
+  if (available.length && !unresolved) {
+    const choose=v112Select([['','请选择操作'],...available.map(k=>[k,v112Actions[k]])],'');
+    const input=node('textarea');input.rows=3;input.maxLength=2000;input.placeholder='填写补充指令，不会自动提交';
+    const label=v112Row('补充指令',input);
+    const warning=node('p','muted wrap','Queue 只排队；Steer 必须有活动轮次。');
+    const confirmBox=node('input');confirmBox.type='checkbox';
+    const approve=append(node('label','v112-check'),confirmBox,node('span','','确认对本任务执行所选操作'));
+    const send=button('提交操作',async()=>{
+      const action=choose.value;
+      if (!v112Current(s)||s.stale||s.busy||v112GetLock(key)||!available.includes(action)||!confirmBox.checked||!v112Writable(task)) return;
+      if (action!=='interrupt' && !input.value.trim()) return;
+      if (typeof crypto.randomUUID!=='function') { v112Note(s,'无法生成唯一请求标识，未发送。');return; }
+      const id=crypto.randomUUID();
+      const payload={task_id:task.task_id,action,request_id:id,thread_id:task.thread_id,dispatch_id:task.dispatch_id};
+      if (control.turn_id) payload.turn_id=control.turn_id;
+      if (action!=='interrupt') payload.instruction=input.value.trim();
+      s.busy=true;v112Lock(key,id);choose.disabled=input.disabled=confirmBox.disabled=send.disabled=true;
+      v112Note(s,'正在向宿主登记请求…');
+      try {
+        const ack=await v112Post('/api/v112/control',payload);
+        if (ack?.request_id!==id || ack?.state!=='queued') throw new Error('回执与本次请求不匹配');
+        v112Note(s,'已登记，等待投递或执行证据。请求 '+id+'。'+(s.stale?'活动轮次已变化，请重新读取任务。':'请刷新回执。'));
+      } catch(e) {
+        if (e.definitive) v112Lock(key,'');
+        v112Note(s,e.definitive?e.message:('结果未知，不重发。请求 '+id+'；'+e.message));
+      } finally {s.busy=false;}
+    });
+    send.dataset.controlSubmit='1';
+    function update() {
+      const code=choose.value;
+      label.hidden=code==='interrupt';
+      warning.textContent=code==='interrupt'?'中断不等于无损暂停，已执行操作不会回滚。':code==='steer'?'只有观察到同轮行为或产物，才能确认实际执行。':'指令只在安全停止点排队处理，不会改为实时干预。';
+      send.disabled=s.stale||!available.includes(code)||!confirmBox.checked||(code!=='interrupt'&&!input.value.trim());
+    }
+    choose.addEventListener('change',()=>{confirmBox.checked=false;update();});
+    input.addEventListener('input',()=>{confirmBox.checked=false;update();});
+    confirmBox.addEventListener('change',update);update();
+    section.append(v112Row('操作',choose),label,warning,approve,send);
+  }
+  const policy=v112Section(body,'任务配置');
+  policy.append(v112Policy(v.policy),node('p','muted','这是配置快照；实际执行以运行记录为准。'));
+  if (v112Object(v.requested)) v112Evidence(policy,'本次请求值',v.requested,'');
+  if (v112Object(v.observed)) v112Evidence(policy,'运行时观测',v.observed,'');
+  v112Evidence(body,'版本化交接与证据',v.handoff,'这个任务没有记录结构化交接。',true);
+  const acc=v.acceptance, status=acc && ['PASS','FAIL','NOT_RUN','UNKNOWN'].includes(acc.status)?acc.status:'NOT_RUN';
+  v112Evidence(body,'独立验收 · '+status,acc,'没有可信独立验收记录；未执行不等于通过。');
+  body.append(button('重新读取任务与回执',()=>{if (!s.busy) void openV112('task',task.task_id);}));
+}
+
+function v112SettingsForm(s,task,data) {
+  const body=$('v112Body'); body.replaceChildren();
+  body.append(node('p','muted wrap','设置仅影响后续新任务；历史任务保留已冻结的配置。'));
+  const effective=v112Section(body,'当前配置与来源');effective.append(v112Policy(data?.effective),node('p','muted','已有快照时显示本任务的冻结配置；保存新设置不会改变它。'));
+  if (!v112Object(data?.layers?.project) || !v112Object(data?.layers?.global) || typeof data.revision!=='string' || !data.revision) {
+    body.append(node('p','warning','宿主没有返回可核验的配置版本，禁止保存。'));return;
+  }
+  const area=v112Section(body,'修改配置');
+  const scopeSel=v112Select([['project','当前项目'],['global','全局默认']],'project');
+  const host=node('div','v112-form');area.append(v112Row('保存范围',scopeSel),host);
+  const draw=()=>{
+    const scope=scopeSel.value, init=data.layers[scope]||{};
+    const writable=v112Writable(task) && (data.canWrite===true || data.canWrite?.[scope]===true);
+    const edits=new Map();
+    host.replaceChildren(node('p','muted wrap',scope==='global'?'全局设置可能影响其他项目。留空表示不覆盖上一层。':'只对当前任务所属项目生效，留空表示继承。'));
+    const fields=new Map();
+    const confirmBox=node('input');confirmBox.type='checkbox';
+    const check=append(node('label','v112-check'),confirmBox,node('span','',scope==='global'?'确认更改全局默认设置':'确认更改当前项目设置'));
+    const save=button('保存配置',async()=>{
+      if (!v112Current(s)||!writable||s.busy||!confirmBox.checked||!edits.size) return;
+      const values={...init};
+      for(const [k,val] of edits) {if(val===undefined) delete values[k];else values[k]=val;}
+      s.busy=true;scopeSel.disabled=confirmBox.disabled=save.disabled=true;
+      for(const el of fields.values()) el.disabled=true;
+      v112Note(s,'正在保存…');
+      try {
+        await v112Post('/api/v112/config',{task_id:task.task_id,scope,values,revision:data.revision});
+        const saved=await get('/api/v112/config?task_id='+encodeURIComponent(task.task_id),AbortSignal.timeout(8000),false);
+        if (!v112Object(saved?.layers?.[scope]) || !Object.keys({...values,...saved.layers[scope]}).every(k=>values[k]===saved.layers[scope][k])) {
+          throw new Error('重新读取的配置与提交不一致');
+        }
+        if (!v112Current(s)) return;
+        s.busy=false;v112SettingsForm(s,task,saved);v112Note(s,'已回读确认配置。');
+      } catch(e) {
+        v112Note(s,e.definitive?e.message:'保存结果未确认，请重新读取后核对：'+e.message);
+      } finally{s.busy=false;}
+    });
+    function valid(){return [...fields.values()].every(el=>el.checkValidity());}
+    function sync(){save.disabled=!writable||!edits.size||!confirmBox.checked||!valid();}
+    for (const [k,[label,choices]] of Object.entries(v112Fields)) {
+      const old=init[k],asText=old==null?'':String(old);
+      let el;
+      if (choices) {
+        const opts=[['','继承'],...choices.map(v=>[v,v==='true'?'启用':v==='false'?'关闭':v])];
+        if (asText&&!choices.includes(asText)) opts.push([asText,asText+'（已保存）']);
+        el=v112Select(opts,asText);
+      } else {
+        el=node('input');el.type=k==='model'?'text':'number';el.placeholder='继承';el.value=asText;
+        if (k==='model'){el.maxLength=128;el.pattern='[A-Za-z0-9][A-Za-z0-9._:\\/\\-]{0,127}';}
+        else {el.min=k==='maxReworks'?'0':'10';el.max=k==='maxReworks'?'3':'86400';el.step='1';}
+      }
+      el.disabled=!writable;el.dataset.setting=k;fields.set(k,el);
+      const changed=()=>{
+        const v=el.value.trim();
+        if (v===asText) edits.delete(k); else edits.set(k,v===''?undefined:
+          ['maxReworks','timeoutSec'].includes(k)?Number(v):['independentReview','handoff'].includes(k)?v==='true':v);
+        confirmBox.checked=false;sync();
+      };
+      el.addEventListener('input',changed);el.addEventListener('change',changed);
+      host.append(v112Row(label,el));
+    }
+    confirmBox.disabled=!writable;confirmBox.addEventListener('change',sync);sync();
+    host.append(check,save);
+    if (!writable) host.append(node('p','muted','当前对话或宿主仅允许查看。'));
+  };
+  scopeSel.addEventListener('change',draw);draw();
+  body.append(button('重新读取配置',()=>{if(!s.busy) void openV112('config',task.task_id);}));
+}
+async function openV112(mode,id=currentTask) {
+  const dialog=$('v112Dialog'),body=$('v112Body');
+  const s={mode,id,generation:scopeRevision,busy:false};
+  v112Session=s;
+  $('v112Title').textContent=mode==='config'?'模型与任务设置':'任务控制与交接';
+  body.replaceChildren();$('v112Note').textContent='';
+  if (!dialog.open) dialog.showModal();
+  if (!id) {
+    body.append(node('p','muted','选择当前对话中的任务，用其项目目录读取配置。'));
+    const tasks=(dashboard?.tasks||[]).filter(t=>t?.task_id);
+    if (tasks.length) { const sel=v112Select([['','选择任务'],...tasks.map(t=>[t.task_id,v112Text(t.title)||t.task_id])],'');
+      sel.addEventListener('change',()=>{if(sel.value) void openV112(mode,sel.value);});body.append(v112Row('任务',sel)); }
+    return;
+  }
+  v112Note(s,'正在读取当前任务…');
+  try {
+    const task=await get('/api/task?id='+encodeURIComponent(id),AbortSignal.timeout(8000),false);
+    if (!v112Current(s)) return;
+    if (task?.task_id!==id) throw new Error('任务标识不匹配');
+    if (mode==='task') { v112DrawTask(s,task);v112Note(s,'');return; }
+    if (!v112Writable(task)) {body.append(node('p','muted','请回到该任务的当前关联对话查看和修改配置。'));v112Note(s,'');return;}
+    const data=await get('/api/v112/config?task_id='+encodeURIComponent(id),AbortSignal.timeout(8000),false);
+    if (!v112Current(s)) return;
+    v112SettingsForm(s,task,data);v112Note(s,'');
+  } catch(e) {v112Note(s,'无法读取：'+e.message+'。尚未提交更改。');}
+}
+$('v112Settings').addEventListener('click',()=>void openV112('config'));
+$('v112Close').addEventListener('click',()=>$('v112Dialog').close());
+$('v112Dialog').addEventListener('close',()=>{if(!$('v112Dialog').open) v112Session=null;});
+
 restoreScope();
 renderScope();
 setTab(currentTab, false);

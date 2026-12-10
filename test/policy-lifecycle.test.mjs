@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';import path from 'node:path';import os from 'node:os';
 import {randomUUID} from 'node:crypto';
-import {newTask,reviewTask} from '../scripts/task-lifecycle.mjs';
+import {newTask,reviewTask,reserveDispatch} from '../scripts/task-lifecycle.mjs';
 import {readTask,updateTask} from '../scripts/task-store.mjs';
 import {queuedReplyAtSafeBoundary} from '../scripts/queue-boundary.mjs';
 
@@ -28,6 +28,26 @@ test('冻结计划、重复创建、Handoff 与独立 accept 门实际接线',as
   }
   await updateTask(task.id,r=>{r.independentAcceptance=pass;return r;});await approve();
   assert.equal((await readTask(task.id)).status,'accepted');
+});
+test('手动任务冻结全局独立约束，缺少或丢失计划拒绝启动及文字验收',async t=>{
+  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'codex-independent-')),old=process.env.CODEX_MCP_STATE_DIR,oldHome=process.env.CODEX_HOME;
+  process.env.CODEX_HOME=tmp;process.env.CODEX_MCP_STATE_DIR=path.join(tmp,'state');
+  t.after(async()=>{if(old===undefined)delete process.env.CODEX_MCP_STATE_DIR;else process.env.CODEX_MCP_STATE_DIR=old;
+    if(oldHome===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=oldHome;await fs.rm(tmp,{recursive:true,force:true});});
+  const key=randomUUID(),dispatchId=randomUUID();
+  const args={cwd:tmp,request_key:key,prompt:'验证文件'};
+  await assert.rejects(newTask({...args,independent_review:true}),/acceptance_v2/);
+  await fs.writeFile(path.join(tmp,'codex-mcp-config.json'),'{"independentReview":true}');
+  await fs.writeFile(path.join(tmp,'.codex-mcp.json'),'{"independentReview":false}');
+  await assert.rejects(newTask({...args,independent_review:false}),/acceptance_v2/);
+  const task=await newTask({...args,independent_review:false,acceptance_v2:{version:2,checks:[{id:'artifact',type:'file',path:'out.txt'}]}});
+  assert.equal(task.options.executionPolicy.values.independentReview,true);
+  await updateTask(task.id,r=>{delete r.options.acceptanceV2;return r;});
+  await assert.rejects(reserveDispatch(task.id,key,randomUUID(),{checkLaunch:()=>assert.fail('不得进入启动检查')}),/冻结 acceptance_v2/);
+  assert.equal((await readTask(task.id)).dispatch,null);
+  await updateTask(task.id,r=>{r.status='awaiting_review';r.threadId=randomUUID();r.dispatch={id:dispatchId};r.receipt={dispatchId};return r;});
+  await assert.rejects(reviewTask(task.id,key,true,'文字自报不可代替证据',dispatchId),/冻结 acceptance_v2/);
+  assert.equal((await readTask(task.id)).status,'awaiting_review');
 });
 test('仅在已证明退出且任务未阻塞时领取一次原线程排队指令',async()=>{
   const threadId=randomUUID(),opts={cwd:'C:/repo',sandbox:'read-only',executionPolicy:{values:{backend:'exec'}},threadId};

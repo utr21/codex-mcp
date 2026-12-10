@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { addUsage, describeUsage, newTelemetry, observeTelemetry, telemetryView } from '../sidecars/monitor/model-telemetry.mjs';
-import { parseSessionFile, readExecutionTelemetry } from '../sidecars/monitor/session-parser.mjs';
+import { closeSessionWatcher, parseSessionFile, readExecutionTelemetry } from '../sidecars/monitor/session-parser.mjs';
 import { taskTelemetry } from '../sidecars/monitor/task-telemetry.mjs';
 import { bindThread } from '../scripts/task-store.mjs';
 
@@ -148,6 +148,7 @@ test('同一会话的任务统计只使用有归属的派发区间，重启后�
   process.env.CODEX_HOME = base;
   process.env.CODEX_MCP_STATE_DIR = path.join(base, 'tasks');
   t.after(async () => {
+    closeSessionWatcher();
     if (oldHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = oldHome;
     if (oldState === undefined) delete process.env.CODEX_MCP_STATE_DIR;
@@ -190,6 +191,7 @@ test('当前对话恢复超时轮次的原生指标，排除同一会话的其�
   const oldHome = process.env.CODEX_HOME;
   process.env.CODEX_HOME = base;
   t.after(async () => {
+    closeSessionWatcher();
     if (oldHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = oldHome;
     await fs.rm(base, { recursive: true, force: true });

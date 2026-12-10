@@ -17,6 +17,7 @@
         <select id="theme" aria-label="主题">
           <option value="auto">自动主题</option><option value="light">浅色</option><option value="dark">深色</option>
         </select>
+        <button id="v112Settings" type="button" aria-haspopup="dialog" aria-controls="v112Dialog">设置</button>
         <button id="refreshBtn" title="刷新界面和本机缓存" type="button">刷新</button>
       </div>
     </div>
@@ -134,6 +135,11 @@
     <span id="mcpStatus" class="muted" title="MCP 初始化状态">MCP 待确认</span>
     <span id="lastUpdated" class="updated muted"></span>
   </footer>
+  <dialog id="v112Dialog" class="v112-dialog" aria-labelledby="v112Title">
+    <div class="v112-heading"><h2 id="v112Title">任务设置</h2><button type="button" id="v112Close">关闭</button></div>
+    <div id="v112Body" class="v112-body"></div>
+    <p id="v112Note" class="muted wrap" role="status" aria-live="polite"></p>
+  </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
   <script src="/dashboard.js"></script>
 </body>

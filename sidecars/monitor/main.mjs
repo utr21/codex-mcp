@@ -14,6 +14,7 @@ import { listTaskRecords, readTask, TASK_ID, TaskError } from '../../scripts/tas
 import { THREAD_ID } from '../../scripts/session-activity.mjs';
 import { readMcpPresence } from '../../scripts/mcp-presence.mjs';
 import { startTaskWake } from './task-wake.mjs';
+import { v112Config, v112Control } from './v112-api.mjs';
 import { dashboardPage, dashboardTask, invalidateDashboardTask, readDashboard, screenText } from './dashboard-data.mjs';
 
 const port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.CODEX_LIVE_PORT);
@@ -159,6 +160,8 @@ async function start() {
     if (!isAuthorized(req, url)) return json(res, 401, { error: 'unauthorized' });
     const scope = readScope(url.searchParams);
     if (!scope) return json(res, 400, { error: '对话范围无效。' });
+    if (url.pathname === '/api/v112/config') return v112Config(req, res, url, scope, json);
+    if (url.pathname === '/api/v112/control') return v112Control(req, res, scope, json);
     if (req.method === 'POST' && url.pathname === '/api/task-gate') return userDecision(req, res, scope);
     if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' }, { Allow: 'GET' });
     if (url.pathname === '/') {

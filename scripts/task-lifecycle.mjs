@@ -112,7 +112,19 @@ export function taskSummary(task, now = Date.now()) {
   };
 }
 
+function requireFrozenIndependentPlan(task, explicitlyRequired = false) {
+  const plan=task.options?.acceptanceV2, pinned=task.acceptancePlanV2Hash;
+  if (!explicitlyRequired && !plan && !pinned && task.options?.executionPolicy?.values?.independentReview!==true) return null;
+  if (!plan || !pinned || pinned!==plan.planHash) throw new TaskError('任务要求独立验收，但缺少有效的冻结 acceptance_v2 计划。');
+  const canonical=freezeAcceptancePlanV2({version:2,maxRework:plan.maxRework,checks:plan.checks},{taskId:task.id,threadId:plan.threadId??null});
+  if (canonical.planHash!==pinned || plan.taskId!==task.id || plan.version!==2) throw new TaskError('冻结 acceptance_v2 已改变，停止派发或验收。');
+  return plan;
+}
+
 export async function newTask(args) {
+  if (args.independent_review!==undefined && typeof args.independent_review!=='boolean') throw new TaskError('independent_review 必须是布尔值。');
+  const explicitIndependent=args.independent_review===true||args.acceptance_v2!==undefined;
+  if (explicitIndependent && args.acceptance_v2===undefined) throw new TaskError('任务要求独立验收；创建前必须提供可冻结的 acceptance_v2 计划。');
   const key = uuid(args.request_key, 'request_key');
   const cwd = await canonicalDirectory(args.cwd);
   const taskId = digest(cwd + '\0' + key).slice(0, 32);
@@ -124,9 +136,11 @@ export async function newTask(args) {
   if (existing?.requestHash) {
     coordinator(existing, key);
     if (existing.requestHash !== requestHash) throw new TaskError('同一派单请求的参数发生变化。');
+    requireFrozenIndependentPlan(existing,explicitIndependent);
     return existing;
   }
-  const policy = await effectivePolicy('task', cwd, {model:args.model, effort:args.reasoning_effort, timeoutSec:args.timeout_sec, sandbox:args.sandbox, backend:args.backend});
+  const policy = await effectivePolicy('task', cwd, {model:args.model, effort:args.reasoning_effort, timeoutSec:args.timeout_sec, sandbox:args.sandbox, backend:args.backend, independentReview:explicitIndependent?true:undefined});
+  if (policy.values.independentReview && args.acceptance_v2===undefined) throw new TaskError('任务要求独立验收；创建前必须提供可冻结的 acceptance_v2 计划。');
   const {model, effort, timeoutSec} = policy.values;
   if (!Number.isInteger(timeoutSec) || timeoutSec < 30 || timeoutSec > 86_400) throw new TaskError('无效任务时限。');
   const acceptanceV2 = args.acceptance_v2===undefined ? null : freezeAcceptancePlanV2(args.acceptance_v2,{taskId,threadId:null});
@@ -158,6 +172,7 @@ export async function newTask(args) {
       const legacyHash = digest(JSON.stringify({options:legacyOptions,runId:args.run_id,parent:args.parent_task_id,wakeConversationId,
         ...(originConversationId && {originConversationId})}));
       if (previous.requestHash ? previous.requestHash !== requestHash : previous.configHash !== legacyHash) throw new TaskError('同一派单请求的参数发生变化。');
+      requireFrozenIndependentPlan(previous,explicitIndependent);
       return null;
     }
     const task = {
@@ -261,6 +276,7 @@ export async function reserveDispatch(id, key, operationId, { resume = false, ev
     if (previousOp && previousOp.fingerprint !== fingerprint) throw new TaskError('同一启动请求的参数发生变化。');
     if (previousOp && (task.dispatch?.id !== previousOp.dispatchId || task.dispatch.owner || task.dispatch.settledAt)) return null;
     if (task.cancelAt || CLOSED.has(task.status)) throw new TaskError('该任务已结束或取消。');
+    requireFrozenIndependentPlan(task);
     if (previousOp) {
       if (Date.now() - task.dispatch.reservedAt < LAUNCH_WINDOW_MS) return null;
       await checkLaunch(task.cwd);
@@ -310,6 +326,7 @@ export async function claimDispatch(id, dispatchId, key, owner, workerKey) {
     const dispatch = dispatchOwned(task, dispatchId);
     if (task.cancelAt || dispatch.owner || !matchesSecret(key, dispatch.keyHash) ||
         !['queued', 'recovering', 'waiting_retry'].includes(task.status)) throw new TaskError('派发已启动或授权失效。');
+    requireFrozenIndependentPlan(task);
     dispatch.owner = owner;
     dispatch.keyHash = null;
     dispatch.workerHash = digest(workerKey);
@@ -330,14 +347,14 @@ export async function reviewTask(id, key, accepted, evidence, dispatchId) {
     if (task.review?.evidence === finding && task.review.accepted === accepted &&
         ['accepted', 'rejected'].includes(task.status)) return null;
     if (task.status !== 'awaiting_review' || !task.receipt || task.cancelAt) throw new TaskError('没有可验收的执行回执。');
-    if(accepted && task.options.acceptanceV2){
-      const plan=task.options.acceptanceV2, receipt=task.independentAcceptance;
+    const plan=accepted?requireFrozenIndependentPlan(task):null;
+    if(plan){
+      const receipt=task.independentAcceptance;
       const verifiedThread=receipt?.observedThreadId ?? receipt?.threadId;
       const pinned=task.acceptancePlanV2Hash;
-      const canonicalHash=freezeAcceptancePlanV2({version:2,maxRework:plan.maxRework,checks:plan.checks},{taskId:task.id,threadId:plan.threadId??null}).planHash;
       const required=plan.checks.filter(c=>c.required!==false);
       const checks=Array.isArray(receipt?.checks)?receipt.checks:[];
-      if (!receipt || receipt.version!==2 || !pinned || pinned!==plan.planHash || canonicalHash!==pinned || receipt.planHash!==pinned || receipt.taskId!==task.id ||
+      if (!receipt || receipt.version!==2 || receipt.planHash!==pinned || receipt.taskId!==task.id ||
           receipt.dispatchId!==dispatchId || !task.threadId || verifiedThread!==task.threadId ||
           (plan.threadId && plan.threadId!==task.threadId) || receipt.source!=='independent' ||
           typeof receipt.hostId!=='string' || !receipt.hostId.trim() || receipt.accepted!==true || receipt.status!=='PASS' ||

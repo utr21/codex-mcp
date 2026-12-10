@@ -11,6 +11,8 @@ import { captureGitBaseline, summarizeGitChanges } from './git-receipt.mjs';
 import { createAcceptanceTracker, parseAcceptanceTask } from './acceptance-receipt.mjs';
 import { threadOwner } from './task-store.mjs';
 import { openConversationRun } from './conversation-runs.mjs';
+import { runAppServerChild } from './app-server-backend.mjs';
+import { SteeringController, backendCapabilities } from './live-steering.mjs';
 
 const execFileAsync = promisify(execFile);
 const isWindows = process.platform === 'win32';
@@ -458,9 +460,17 @@ export async function executeCodex(binary, opts) {
   const knownThread = opts.mode === 'reply' ? normalizeThreadId(opts.threadId) : '';
   const acceptance = opts.acceptance && createAcceptanceTracker(opts.acceptance, opts.cwd);
   let execution;
+  const backend = opts.executionPolicy?.values?.backend || 'exec';
+  backendCapabilities(backend);
+  const execControl = backend === 'exec' && new SteeringController({backend, onReceipt:opts.onControlReceipt});
+  let controlReady, execThread;
   const childOpts = {
     ...opts,
     onEvent(event) {
+      if (execControl && event.type === 'thread.started' && typeof event.thread_id === 'string') {
+        execThread = event.thread_id; execControl.bindThread(execThread); execControl.bindTurn(execThread);
+        controlReady ??= Promise.resolve().then(() => opts.onControlReady?.(execControl)).catch(e => opts.onDiagnostic?.('控制接线失败：' + e.message));
+      }
       acceptance?.record(event);
       execution?.event(event);
       opts.onEvent?.(event);
@@ -481,7 +491,7 @@ export async function executeCodex(binary, opts) {
       if (owner && owner !== opts.managedTaskId) {
         throw new ArgumentError('该 Codex 会话归属任务 ' + owner + '，请通过任务恢复入口续跑。');
       }
-      await activity.start(knownThread, true);
+      await activity?.start(knownThread, true);
     }
     const [baseline, before] = await Promise.all([
       captureGitBaseline(opts.cwd, opts.signal),
@@ -489,7 +499,19 @@ export async function executeCodex(binary, opts) {
     ]);
     execution = await openConversationRun(opts);
     if (execution) opts.onConversationExecution?.(execution.id);
-    const result = await runChild(binary, args, childOpts, activity);
+    let result;
+    if (backend === 'app-server') {
+      const env = childEnv();
+      if (opts.workerSettings) {
+        for (const key of Object.keys(env)) if (/^ANTIGRAVITY_/i.test(key)) delete env[key];
+        Object.assign(env, opts.workerSettings.env);
+      }
+      result = await runAppServerChild(binary, {...childOpts, sandbox:normalizeSandbox(opts.sandbox)}, activity, {env,stopProcessTree});
+    } else {
+      result = await runChild(binary, args, childOpts, activity);
+      if (execThread) execControl.finish(execThread,execControl.binding().turnId,
+        result.turnCompleted && !result.failed && result.stopConfirmed ? 'completed' : 'unknown');
+    }
     const [gitChanges, acceptanceResult] = await Promise.all([
       summarizeGitChanges(baseline, dir),
       acceptance?.finish(before),
@@ -507,6 +529,10 @@ export async function executeCodex(binary, opts) {
     if (execution) receipt = clipText(error.message, MAX_ERROR_BYTES);
     throw error;
   } finally {
+    if (execControl && controlReady) {
+      await controlReady; execControl.disconnected();
+      try { await opts.onControlClosed?.(execControl); } catch(e) { opts.onDiagnostic?.('保存控制交接失败：'+e.message); }
+    }
     try {
       await execution?.finish(status, receipt);
     } catch (e) {

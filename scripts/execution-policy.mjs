@@ -64,6 +64,8 @@ export function resolvePolicy(entry, layers = {}, facts = {}) {
       if (k === 'sandbox' && ranks.indexOf(v) > ranks.indexOf(values.sandbox)) continue;
       // 项目文件不是对替换执行后端的用户授权；必须由用户全局设置或本次调用显式选择。
       if (k === 'backend' && layer === 'project' && v !== 'exec' && values.backend !== v) continue;
+      // 独立验收是约束，不是可被更低信任层或本次请求关闭的偏好。
+      if (k === 'independentReview' && values.independentReview && !v) continue;
       values[k] = v; sources[k] = layer;
     }
   }

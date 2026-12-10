@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { activityDir } from '../scripts/session-activity.mjs';
+import { closeSessionWatcher } from '../sidecars/monitor/session-parser.mjs';
 import { agyRunnerDetail, agyRunnerHistory, agyRunnerLogs } from '../sidecars/monitor/agy-runner-log.mjs';
 
 test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会话时隔离内容', async (t) => {
@@ -13,7 +14,10 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   process.env.ANTIGRAVITY_APP_DATA_DIR = dir;
   process.env.CODEX_HOME = path.join(dir, 'codex-home');
   process.env.TMP = process.env.TEMP = process.env.TMPDIR = dir;
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(async () => {
+    closeSessionWatcher();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
   const originA = randomUUID();
   const originB = randomUUID();
   const thread = randomUUID();

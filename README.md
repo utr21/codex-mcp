@@ -1,6 +1,6 @@
 # Codex MCP 插件
 
-当前源码版本为 **v1.11.1**。[GitHub 发布列表](https://github.com/utr21/codex-mcp/releases)
+当前源码版本为 **v1.12.0**；是否可正式发布取决于本机验收，不代表已有公开版本。[GitHub 发布列表](https://github.com/utr21/codex-mcp/releases) · [本地升级与验收](docs/v1.12.0-local-validation.md)
 
 Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Codex CLI。你在 Antigravity 中通过 `/codex` 提出需求，Antigravity 整理任务和验收条件，Codex 在项目里排查问题、修改代码并运行测试。任务完成后，Antigravity 根据回执审阅结果。
 
@@ -26,6 +26,12 @@ Codex MCP 是一个 Antigravity 插件，用来把开发任务交给本机的 Co
 运行需要 Node.js 20.17.0 或更新版本、可用的本机 Codex CLI，以及已加载的插件 MCP 和 Codex Live。需要本人授权的决策可以在 Codex Live 处理。任务执行完成后，AGY 可依据退出状态、Git 改动和验收回执独立记录验收结果。
 
 Codex Live 显示待处理事件。立项时可以为单个任务指定已授权的原 AGY 聊天，在 Codex 完成后唤醒一次。Windows 上的 Antigravity 实机已验证完成通知、原聊天自动唤醒、AGY 独立核对和记录验收的完整流程。也可从侧栏复制处理指令以继续。[配置、升级与工具示例](docs/orchestration.md)
+
+## v1.12.0 的执行控制
+
+- 全局、项目和单任务配置按优先级解析，持久任务保留最初生效配置；默认仍使用 exec。可手工指定通道，也可用 `codex_dispatch` 为新任务选择通道。
+- 结构化 Handoff 将实际凭据、模型报告和待核查项分开。独立验收缺少真实可信宿主时，不将自测或模型报告写成独立 PASS。
+- Codex Live 显示当前任务配置、队列、动态干预与验收状态。实时干预只作用于可核对归属的 App Server 活动轮次；收到确认不等于实际执行。
 
 ## 运行通道
 

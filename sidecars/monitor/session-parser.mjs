@@ -80,6 +80,13 @@ async function inspectFile(file, previous) {
   };
 }
 
+// Release the native recursive watch before its session directory is removed.
+export function closeSessionWatcher() {
+  watcher?.close();
+  watcher = undefined;
+  lastScan = 0;
+}
+
 function tryWatch(root) {
   if (watcher) return;
   try {
@@ -129,11 +136,9 @@ async function getIndex() {
   const root = getCodexSessionsDir();
   if (root !== indexedRoot) {
     if (indexWork) await indexWork;
-    watcher?.close();
-    watcher = undefined;
+    closeSessionWatcher();
     indexedRoot = root;
     files = new Map();
-    lastScan = 0;
     changedPaths = new Set();
     headers.clear();
     parseCache.clear();

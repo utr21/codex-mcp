@@ -198,6 +198,26 @@ export async function dashboardTask(id, withModel = false, scope = { value: 'all
   return {
     ...row, prompt: screenText(task.options.prompt, 32768), effort: screenText(task.options.effort, 40),
     timeLimitSec: task.options.timeoutSec ?? null,
+    v112: {
+      policy: task.options.executionPolicy || null,
+      handoff: task.handoffs?.at(-1) || null,
+      acceptance: task.independentAcceptance?.dispatchId === task.dispatch?.id
+        ? task.independentAcceptance || null : null,
+      control: task.v112Control?.dispatchId && task.v112Control.dispatchId === task.dispatch?.id
+        ? {
+          backend: task.options.executionPolicy?.values?.backend || 'exec',
+          actions: scope.value === 'conversation' && !task.dispatch.settledAt && !task.cancelAt
+            ? task.v112Control.actions : [],
+          dispatch_id: task.v112Control.dispatchId,
+          thread_id: task.v112Control.threadId,
+          turn_id: task.v112Control.turnId,
+          receipts: (task.v112Control.receipts || []).slice(-24),
+          requests: (task.v112Control.requests || []).slice(-24).map(({id,kind,state,createdAt}) => ({
+            request_id:id, action:kind, state, at:createdAt, execution:'unverified',
+          })),
+        }
+        : { backend: task.options.executionPolicy?.values?.backend || 'exec', actions: [], receipts: [] },
+    },
     telemetry: await taskTelemetry(task, withModel),
     attempts: executionAttempts(task),
     gates: task.gates.map((gate) => decisionCard(task, gate)),

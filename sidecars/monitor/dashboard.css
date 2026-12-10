@@ -240,3 +240,17 @@ details[open] > summary { margin-bottom: 6px; }
 .scope-controls button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
 .conversation-scope select { width: 100%; }
 .conversation-scope > button { justify-self: start; }
+
+/* Codex Live：设置与任务控制共用受控模态面板，保留四个主标签。 */
+.v112-dialog { padding:12px; width:min(460px,calc(100vw - 12px)); max-height:calc(100vh - 18px); overflow:auto; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--ink); }
+.v112-dialog::backdrop { background:rgb(0 0 0 / 38%); }
+.v112-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+.v112-body,.v112-form,.v112-reading,.v112-section { display:grid; min-width:0; gap:6px; }
+.v112-section { border:1px solid var(--border); border-radius:var(--shape); padding:8px; }
+.v112-field { display:grid; grid-template-columns:minmax(60px,1fr) minmax(0,1.7fr); gap:7px; align-items:center; }
+.v112-field input,.v112-field textarea,.v112-field select { width:100%; min-width:0; background:var(--canvas); border:1px solid var(--border); border-radius:var(--shape); padding:4px; }
+.v112-check { display:flex; align-items:center; gap:6px; }
+.v112-dialog button { justify-self:start; white-space:normal; }
+.v112-facts { display:grid; grid-template-columns:minmax(60px,1fr) minmax(0,1.7fr); gap:3px 7px; }
+#v112Note:not(:empty) { margin-top:8px; }
+@media(max-width:330px) { .v112-dialog { padding:8px; } .v112-check { align-items:flex-start; } .toolbar-actions { gap:3px; } }

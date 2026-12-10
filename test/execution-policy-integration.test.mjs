@@ -76,3 +76,36 @@ test('真实 MCP codex_dispatch 对冲突通道不发起模型，返回工具错
   const result=JSON.parse(line.value).result;assert.equal(result.isError,true);
   const routed=JSON.parse(result.content[0].text);assert.equal(routed.launched,false);assert.equal(routed.state,'conflict');
 });
+test('真实 MCP 对显式、全局与项目独立要求缺少计划均失败且不预留',async t=>{
+  const {project,home}=await fixture(t);
+  const cp=spawn(process.execPath,[fileURLToPath(new URL('../scripts/codex-mcp-server.mjs',import.meta.url))],{stdio:['pipe','pipe','pipe'],env:process.env});
+  t.after(()=>cp.kill());const timer=setTimeout(()=>cp.kill(),5000);t.after(()=>clearTimeout(timer));
+  const lines=createInterface({input:cp.stdout}),read=lines[Symbol.asyncIterator]();
+  let id=0;
+  async function call(name,extra={},wantError=true){
+    const args={cwd:project,prompt:'不要启动模型',request_key:randomUUID(),sandbox:'read-only',
+      ...(name==='codex_dispatch'&&{request_id:randomUUID()}),...extra};
+    cp.stdin.write(JSON.stringify({jsonrpc:'2.0',id:++id,method:'tools/call',params:{name,arguments:args}})+'\n');
+    const line=await read.next();assert.equal(line.done,false);
+    const result=JSON.parse(line.value).result;
+    if(wantError){assert.equal(result.isError,true);assert.match(result.content[0].text,/acceptance_v2/);}
+    else{assert.notEqual(result.isError,true);return JSON.parse(result.content[0].text);}
+  }
+  await call('codex_dispatch',{independent_review:true});
+  await call('codex_task_create',{independent_review:true});
+  await savePolicyLayer(project,'global',{independentReview:true});
+  await savePolicyLayer(project,'project',{independentReview:false});
+  await call('codex_dispatch',{independent_review:false});
+  await call('codex_task_create',{independent_review:false});
+  await savePolicyLayer(project,'global',{independentReview:false});
+  await savePolicyLayer(project,'project',{independentReview:true});
+  await call('codex_dispatch');
+  await call('codex_task_create');
+  const state=process.env.CODEX_MCP_STATE_DIR;
+  const entries=await fs.readdir(state,{recursive:true}).catch(e=>e.code==='ENOENT'?[]:Promise.reject(e));
+  assert.ok(!entries.some(p=>p.includes('routed-executions-v1')||/^[a-f0-9]{32}\.json$/.test(path.basename(p))));
+  const created=await call('codex_task_create',{acceptance_v2:{version:2,checks:[{id:'report',type:'file',path:'report.txt'}]}},false);
+  assert.match(created.task_id,/^[a-f0-9]{32}$/);assert.equal(created.status,'queued');
+  assert.equal(created.attempt,0);assert.equal(created.dispatch_id,null);
+  cp.stdin.end();
+});

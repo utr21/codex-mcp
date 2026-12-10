@@ -35,6 +35,7 @@ export const coordinatorTools = [
     sandbox: text('Fixed sandbox for this task.', SANDBOXES), model: text('Codex model.'),
     reasoning_effort: text('Codex reasoning effort.', EFFORTS), timeout_sec: int('Active execution limit.', 30, 86_400),
     acceptance: { type: 'object', description: 'Verification commands and artifacts.' },
+    independent_review: flag('要求独立验收；必须提供 acceptance_v2，不能关闭全局或项目的独立验收要求。'),
     acceptance_v2:{type:'object',description:'冻结的独立验收计划；缺少可信宿主或必需项未通过则不得接受。'},
     run_id: uuidText, parent_task_id: scope.task_id, parent_request_key: scope.request_key,
     origin_conversation_id: originParameter,

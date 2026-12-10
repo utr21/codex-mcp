@@ -5,6 +5,8 @@ import { stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { prepareTask } from './codex-exec.mjs';
+import { bindLiveControl, claimLiveControl, claimQueuedLiveControl, closeLiveControl, finishLiveControl } from './live-control-store.mjs';
+import { bindAcceptanceExecutionV2, evaluateAcceptancePlanV2 } from './acceptance-plan-v2.mjs';
 import { processIdentity } from './process-identity.mjs';
 import { THREAD_ID } from './session-activity.mjs';
 import { bindThread, readTask, taskDirectory, taskHome, TaskError, updateTask } from './task-store.mjs';
@@ -118,6 +120,8 @@ export async function attachTaskRunner(taskId, dispatchId) {
   let poll;
   let inspectWork;
   let controller;
+  let liveControl;
+  let queuedFollowup;
   let watchError;
   let launchStarted = false;
   let childRecorded = false;
@@ -138,6 +142,21 @@ export async function attachTaskRunner(taskId, dispatchId) {
       const { decisions, questions, denied, expiredQuestion } = taskBlockers(task);
       if (!inflight.size && (task.dispatch.pause || decisions.length || questions.length || denied || expiredQuestion)) {
         controller.abort(new Error('任务到达等待决策或回复的安全停止点。'));
+        return;
+      }
+      const live = liveControl;
+      const binding = live?.binding();
+      if (!binding || binding.phase !== 'active') return;
+      const request = await claimLiveControl(taskId, dispatchId, binding);
+      if (!request) return;
+      try {
+        const receipt = await live.submit({
+          id: request.id, kind: request.kind, threadId: request.threadId, turnId: request.turnId,
+          owner: binding.owner, ...(request.text !== undefined && { text: request.text }),
+        });
+        await finishLiveControl(taskId, dispatchId, request.id, receipt);
+      } catch {
+        await finishLiveControl(taskId, dispatchId, request.id, {state:'unknown',note:'续发结果无法确认，没有重试。'});
       }
     })().catch((error) => {
       watchError = error;
@@ -147,6 +166,24 @@ export async function attachTaskRunner(taskId, dispatchId) {
 
   return {
     options,
+    async onControlReady(live) {
+      await writing;
+      const binding = live.binding();
+      if (binding.threadId !== threadId || !binding.turnId) return;
+      liveControl = live;
+      const actions = ['queue','steer','interrupt'].filter((kind) => binding.capabilities[kind]);
+      await bindLiveControl(taskId, dispatchId, {...binding,actions});
+      inspect();
+    },
+    async onControlReceipt(receipt) {
+      if (receipt?.id) await finishLiveControl(taskId,dispatchId,receipt.id,receipt);
+    },
+    async onControlClosed(live) {
+      if (liveControl !== live) return;
+      liveControl = undefined;
+      if (inspectWork) await inspectWork;
+      await closeLiveControl(taskId,dispatchId);
+    },
     startWatching(signalController) {
       controller = signalController;
       try {
@@ -190,6 +227,14 @@ export async function attachTaskRunner(taskId, dispatchId) {
         inspect();
       }
     },
+    async takeQueued(result) {
+      if (!result.turnCompleted || result.stopConfirmed === false || result.threadId !== threadId || result.failed) return null;
+      queuedFollowup = await claimQueuedLiveControl(taskId,dispatchId,threadId,(task) => {
+        const b = taskBlockers(task);
+        return !task.dispatch.pause && !b.decisions.length && !b.questions.length && !b.denied && !b.expiredQuestion;
+      });
+      return queuedFollowup;
+    },
     async beforeTurn() {
       controller.signal.throwIfAborted();
       await update((task, dispatch) => {
@@ -220,6 +265,12 @@ export async function attachTaskRunner(taskId, dispatchId) {
         return task;
       });
       childRecorded = true;
+      if (queuedFollowup) {
+        await finishLiveControl(taskId,dispatchId,queuedFollowup.id,{
+          state:'submitted',note:'同一任务的原会话已启动续轮；补充指令的实际执行未核验。',
+        });
+        queuedFollowup = null;
+      }
       const current = await readTask(taskId);
       if (current.cancelAt) controller.abort(new Error('用户已取消任务。'));
       controller.signal.throwIfAborted();
@@ -248,8 +299,25 @@ export async function attachTaskRunner(taskId, dispatchId) {
     async finish(result, receipt, { effectsNeedCheck = false } = {}) {
       await writing;
       if (inspectWork) await inspectWork;
+      const frozen = record.options.acceptanceV2;
+      let executionBinding = null;
+      const independent = frozen ? await (async () => {
+        if (threadId) executionBinding = bindAcceptanceExecutionV2(frozen,{
+          taskId,threadId,dispatchId,expectedPlanHash:record.acceptancePlanV2Hash,
+        });
+        return evaluateAcceptancePlanV2(frozen,{
+          cwd:record.cwd,taskId,threadId:threadId || frozen.threadId,
+          ...(executionBinding && {dispatchId,executionBinding}),
+          expectedPlanHash:record.acceptancePlanV2Hash,
+        });
+      })().catch(() => ({version:2,taskId,planHash:frozen.planHash,hostId:null,status:'UNKNOWN',accepted:false,checks:[]})) : null;
       await update((task, dispatch) => {
         const blockers = taskBlockers(task);
+        if (independent && task.acceptancePlanV2Hash === independent.planHash) {
+          task.independentAcceptance = {...independent,dispatchId, observedThreadId:task.threadId || null};
+          task.independentAcceptanceHistory = [...(task.independentAcceptanceHistory || []),task.independentAcceptance].slice(-8);
+          if (executionBinding) task.acceptanceExecutionBinding = executionBinding;
+        }
         const now = Date.now();
         task.quotaPaused = false;
         task.receipt = {
