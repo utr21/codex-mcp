@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { queuedReplyAtSafeBoundary } from './queue-boundary.mjs';
+import { rememberThreadPolicy, resumePolicy } from './thread-policy.mjs';
+import { effectivePolicy } from './execution-policy.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { executionOrigin } from './conversation-origin.mjs';
@@ -23,10 +26,10 @@ function parseArgs(argv) {
   const opts = {
     mode: 'run', cwd: process.cwd(), sandbox: DEFAULT_SANDBOX,
     model: 'gpt-6.2-sol', effort: 'max', timeoutSec: 1800,
-    waitQuota: true, source: 'runner',
+    waitQuota: true, source: 'runner', policyOverrides: {},
   };
   const fields = {
-    '--mode': 'mode', '--cwd': 'cwd', '-C': 'cwd', '--sandbox': 'sandbox', '-s': 'sandbox',
+    '--backend':'backend', '--mode': 'mode', '--cwd': 'cwd', '-C': 'cwd', '--sandbox': 'sandbox', '-s': 'sandbox',
     '--model': 'model', '-m': 'model', '--effort': 'effort', '-e': 'effort',
     '--thread-id': 'threadId', '--thread': 'threadId', '--prompt': 'prompt', '-p': 'prompt',
     '--prompt-file': 'promptFile', '-f': 'promptFile', '--timeout': 'timeoutSec',
@@ -50,6 +53,7 @@ function parseArgs(argv) {
       throw new ArgumentError('参数 ' + flag + ' 缺少值');
     }
     opts[fields[flag]] = value;
+    if (['model','effort','timeoutSec','sandbox','backend'].includes(fields[flag])) opts.policyOverrides[fields[flag]] = fields[flag] === 'timeoutSec' ? Number(value) : value;
   }
   if (opts.noWaitQuota) opts.waitQuota = false;
   if (!['run', 'reply', 'review'].includes(opts.mode)) {
@@ -190,7 +194,13 @@ async function main() {
     ? await attachTaskRunner(argv[1], argv[2]) : null;
   const opts = managed?.options || parseArgs(argv);
   opts.cwd = validateCwd(opts.cwd);
-  if (!managed) Object.assign(opts, prepareTask(readPrompt(opts), opts.mode), { runId: randomUUID() });
+  if (!managed) {
+    let policy = await effectivePolicy('runner', opts.cwd, opts.policyOverrides);
+    if (opts.mode === 'reply') policy = await resumePolicy(opts.threadId,opts.cwd,policy,opts.policyOverrides);
+    if (policy.values.independentReview) throw new ArgumentError('本任务要求独立验收，请使用持久任务通道。');
+    const {model, effort, sandbox, timeoutSec} = policy.values;
+    Object.assign(opts, {model, effort, sandbox, timeoutSec, executionPolicy:policy}, prepareTask(readPrompt(opts), opts.mode), {runId:randomUUID()});
+  }
   if (opts.mode !== 'review' && !opts.prompt) {
     throw new ArgumentError('缺少提示词，请传 --prompt-file、--prompt 或 stdin');
   }
@@ -270,7 +280,7 @@ async function main() {
         }
 
         const auth = await readQuotaAuth();
-        await managed?.beforeTurn();
+        await managed?.beforeTurn({queuedControlId:currentOpts.queuedControlId || null});
         result = await executeCodex(binary, {
           ...currentOpts,
           signal: controller.signal,
@@ -280,11 +290,15 @@ async function main() {
           },
           onConversationExecution: (id) => logStep('📌', 'Codex Live execution_id=' + id),
           onChild: managed?.onChild,
+          onControlReady:managed?.onControlReady, onControlClosed:managed?.onControlClosed, onControlReceipt:managed?.onControlReceipt,
           onStop: (reason) => logStep('⏰', reason.message + '，正在终止 Codex 进程树'),
           onDiagnostic: (message) => console.error('[codex-runner] ' + message),
         });
 
+        if (!managed && result.threadId && !opts.ephemeral && opts.mode!=='review') await rememberThreadPolicy(result.threadId,opts.cwd,opts.executionPolicy);
         if (managed && !await managed.afterTurn(result)) break;
+        const nextQueued = await queuedReplyAtSafeBoundary(currentOpts,result,managed,{interrupted:interruption,signal:controller.signal,readQuotaGate});
+        if (nextQueued) { currentOpts = nextQueued; continue; }
         if (!result.failed || interruption || controller.signal.aborted) break;
 
         const quotaCheck = await confirmQuotaExhausted(result, { signal: controller.signal, auth });

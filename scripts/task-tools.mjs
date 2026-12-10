@@ -31,9 +31,11 @@ const mail = {
 export const coordinatorTools = [
   tool('codex_task_create', 'Persist an orchestration task. Use task_control start to dispatch it.', {
     cwd, request_key: uuidText, prompt: text('Task brief for Codex.'),
+    backend: text('执行后端（默认 exec）。',['exec','app-server']),
     sandbox: text('Fixed sandbox for this task.', SANDBOXES), model: text('Codex model.'),
     reasoning_effort: text('Codex reasoning effort.', EFFORTS), timeout_sec: int('Active execution limit.', 30, 86_400),
     acceptance: { type: 'object', description: 'Verification commands and artifacts.' },
+    acceptance_v2:{type:'object',description:'冻结的独立验收计划；缺少可信宿主或必需项未通过则不得接受。'},
     run_id: uuidText, parent_task_id: scope.task_id, parent_request_key: scope.request_key,
     origin_conversation_id: originParameter,
     wake_conversation_id: text('Opt in to one completion notification for this task. Supply only the UUID of the original Antigravity chat authorized by the user.'),

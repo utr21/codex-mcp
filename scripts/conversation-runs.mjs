@@ -58,6 +58,7 @@ export async function openConversationRun(options) {
   const at = Date.now();
   const prompt = bounded(options.prompt || options.title || 'Codex 审查', 16384);
   const record = { id, origin_conversation_id: origin, run_id: options.runId || id,
+    executionPolicy: options.executionPolicy || undefined,
     task_id: options.managedTaskId || null, dispatch_id: options.dispatchId || null,
     thread_id: null, resumedThreadId: conversationId(options.threadId), source: options.source, startedAt: at,
     pid: process.pid, status: 'running', promptPreview: executionTitle(prompt) || 'Codex 执行' };

@@ -1,6 +1,9 @@
+import { effectivePolicy } from './execution-policy.mjs';
+import { recordTaskHandoff } from './task-handoff.mjs';
+import { freezeAcceptancePlanV2 } from './acceptance-plan-v2.mjs';
 import { randomUUID } from 'node:crypto';
 import { conversationId, executionOrigin } from './conversation-origin.mjs';
-import { prepareTask, normalizeSandbox, EFFORTS, clipText } from './codex-exec.mjs';
+import { prepareTask, normalizeSandbox, clipText } from './codex-exec.mjs';
 import { processAlive, THREAD_ID } from './session-activity.mjs';
 import { observeProcess } from './process-identity.mjs';
 import {
@@ -66,6 +69,8 @@ export function transition(task, status, reason, type = 'task_state', extra = {}
   if (!TRANSITIONS[from]?.includes(status)) throw new TaskError('不允许从 ' + from + ' 转到 ' + status + '。');
   task.status = status;
   event(task, type, { from, to: status, reason, ...extra }, { acknowledged: type === 'task_state' });
+  const handoffReason=({quota_paused:'quota', waiting_decision:'decision', waiting_input:'decision', unknown:'failure', failed:'failure', waiting_retry:'recovery', recovering:'recovery', awaiting_review:'review', accepted:'completed', rejected:'rework', cancelled:'cancelled'})[status];
+  if(handoffReason && task.options?.executionPolicy?.values?.handoff!==false) recordTaskHandoff(task,{reason:handoffReason});
   return true;
 }
 
@@ -114,13 +119,19 @@ export async function newTask(args) {
   const prompt = safeText(args.prompt, 'prompt', 32_768, { secrets: [key] });
   const prepared = prepareTask(prompt, 'run', args.acceptance);
   safeText(prepared.prompt, '任务及验收条件', 92_000, { secrets: [key] });
-  const model = args.model === undefined ? 'gpt-6.2-sol' : safeText(args.model, 'model', 128);
-  const effort = args.reasoning_effort ?? 'max';
-  if (!EFFORTS.includes(effort)) throw new TaskError('无效 reasoning_effort。');
-  const timeoutSec = args.timeout_sec ?? 1800;
+  const requestHash = digest(JSON.stringify([cwd, prepared.prompt, prepared.acceptance, args.model, args.reasoning_effort, args.timeout_sec, args.sandbox, args.backend, args.acceptance_v2, args.run_id, args.parent_task_id, args.parent_request_key, executionOrigin(args.origin_conversation_id), args.wake_conversation_id]));
+  const existing = await readTask(taskId);
+  if (existing?.requestHash) {
+    coordinator(existing, key);
+    if (existing.requestHash !== requestHash) throw new TaskError('同一派单请求的参数发生变化。');
+    return existing;
+  }
+  const policy = await effectivePolicy('task', cwd, {model:args.model, effort:args.reasoning_effort, timeoutSec:args.timeout_sec, sandbox:args.sandbox, backend:args.backend});
+  const {model, effort, timeoutSec} = policy.values;
   if (!Number.isInteger(timeoutSec) || timeoutSec < 30 || timeoutSec > 86_400) throw new TaskError('无效任务时限。');
-  const options = { prompt: prepared.prompt, acceptance: prepared.acceptance, model, effort, timeoutSec,
-    sandbox: normalizeSandbox(args.sandbox), cwd };
+  const acceptanceV2 = args.acceptance_v2===undefined ? null : freezeAcceptancePlanV2(args.acceptance_v2,{taskId,threadId:null});
+  const options = { prompt: prepared.prompt, acceptance: prepared.acceptance, ...(acceptanceV2 && {acceptanceV2}), model, effort, timeoutSec,
+    sandbox: policy.values.sandbox, executionPolicy:policy, cwd };
   const target = args.wake_conversation_id;
   if (target !== undefined && (typeof target !== 'string' || !THREAD_ID.test(target))) {
     throw new TaskError('wake_conversation_id 必须是已授权的原 Antigravity 对话 UUID。');
@@ -141,11 +152,17 @@ export async function newTask(args) {
   return updateTask(taskId, (previous) => {
     if (previous) {
       coordinator(previous, key);
-      if (previous.configHash !== configHash) throw new TaskError('同一派单请求的参数发生变化。');
+      const legacyOptions = {prompt:prepared.prompt, acceptance:prepared.acceptance,
+        model:args.model ?? 'gpt-6.2-sol', effort:args.reasoning_effort ?? 'max', timeoutSec:args.timeout_sec ?? 1800,
+        sandbox:normalizeSandbox(args.sandbox), cwd};
+      const legacyHash = digest(JSON.stringify({options:legacyOptions,runId:args.run_id,parent:args.parent_task_id,wakeConversationId,
+        ...(originConversationId && {originConversationId})}));
+      if (previous.requestHash ? previous.requestHash !== requestHash : previous.configHash !== legacyHash) throw new TaskError('同一派单请求的参数发生变化。');
       return null;
     }
     const task = {
-      schemaVersion: 1, id: taskId, runId, cwd, keyHash: digest(key), configHash, options,
+      schemaVersion: 1, id: taskId, runId, cwd, keyHash: digest(key), configHash, requestHash, options,
+      ...(acceptanceV2 && {acceptancePlanV2Hash:acceptanceV2.planHash}),
       parentTaskId: args.parent_task_id || null, createdAt: Date.now(), status: 'queued',
       attempt: 0, reworks: 0, operations: [], threadId: '', dispatch: null,
       messages: [], gates: [], events: [], receipts: [], receipt: null, lastError: '', quotaPaused: false,
@@ -153,6 +170,7 @@ export async function newTask(args) {
       ...(originConversationId && { originConversationId }),
     };
     event(task, 'task_created', { to: 'queued', reason: '任务已持久化' }, { acknowledged: true });
+    if(policy.values.handoff)recordTaskHandoff(task,{reason:'created'});
     return task;
   }, { create: true });
 }
@@ -269,8 +287,8 @@ export async function reserveDispatch(id, key, operationId, { resume = false, ev
     if (resume && !task.threadId && task.dispatch?.startedModel && (!checked || !safeBrief)) {
       throw new TaskError('原会话 ID 不可用。核查外部副作用后，提供新的精简任务单以重建会话。');
     }
-    if (task.status === 'rejected' && (!safeBrief || task.reworks >= MAX_REWORK)) {
-      throw new TaskError('返工需要明确的缺陷单，最多三次。');
+    if (task.status === 'rejected' && (!safeBrief || task.reworks >= Math.min(MAX_REWORK, task.options.acceptanceV2?.maxRework ?? MAX_REWORK, task.options.executionPolicy?.values?.maxReworks ?? MAX_REWORK))) {
+      throw new TaskError('返工需要明确的缺陷单，且不得超过任务冻结的返工上限。');
     }
     await checkLaunch(task.cwd);
     if (task.status === 'rejected') task.reworks++;
@@ -312,6 +330,22 @@ export async function reviewTask(id, key, accepted, evidence, dispatchId) {
     if (task.review?.evidence === finding && task.review.accepted === accepted &&
         ['accepted', 'rejected'].includes(task.status)) return null;
     if (task.status !== 'awaiting_review' || !task.receipt || task.cancelAt) throw new TaskError('没有可验收的执行回执。');
+    if(accepted && task.options.acceptanceV2){
+      const plan=task.options.acceptanceV2, receipt=task.independentAcceptance;
+      const verifiedThread=receipt?.observedThreadId ?? receipt?.threadId;
+      const pinned=task.acceptancePlanV2Hash;
+      const canonicalHash=freezeAcceptancePlanV2({version:2,maxRework:plan.maxRework,checks:plan.checks},{taskId:task.id,threadId:plan.threadId??null}).planHash;
+      const required=plan.checks.filter(c=>c.required!==false);
+      const checks=Array.isArray(receipt?.checks)?receipt.checks:[];
+      if (!receipt || receipt.version!==2 || !pinned || pinned!==plan.planHash || canonicalHash!==pinned || receipt.planHash!==pinned || receipt.taskId!==task.id ||
+          receipt.dispatchId!==dispatchId || !task.threadId || verifiedThread!==task.threadId ||
+          (plan.threadId && plan.threadId!==task.threadId) || receipt.source!=='independent' ||
+          typeof receipt.hostId!=='string' || !receipt.hostId.trim() || receipt.accepted!==true || receipt.status!=='PASS' ||
+          new Set(checks.map(c=>c?.id)).size!==checks.length ||
+          required.some(check=>{const matches=checks.filter(c=>c.id===check.id && c.type===check.type); return matches.length!==1 || matches[0].status!=='PASS';})) {
+        throw new TaskError('当前派发缺少与冻结计划、原会话匹配的独立 PASS 证据，不得接受。');
+      }
+    }
     if (accepted && task.acceptanceEvidence === 'failed') throw new TaskError('回执已有失败项，需先返工。');
     task.review = { accepted, evidence: finding, at: Date.now(), dispatchId: task.dispatch.id };
     transition(task, accepted ? 'accepted' : 'rejected', 'AGY 已记录独立验收', 'review_feedback',

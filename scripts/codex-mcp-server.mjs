@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { cachedModels, refreshModels } from './model-catalog.mjs';
+import { rememberThreadPolicy, resumePolicy } from './thread-policy.mjs';
+import { effectivePolicy } from './execution-policy.mjs';
 import readline from 'node:readline';
 import { announceMcpInitialization } from './mcp-presence.mjs';
 import { executionOrigin, originParameter } from './conversation-origin.mjs';
@@ -33,7 +36,8 @@ const effort = field('string', 'Optional reasoning effort override.', { enum: EF
 const timeoutSec = field('integer', 'Foreground deadline in seconds. Use the background runner for long tasks.',
   { minimum: 10, maximum: MAX_MCP_TIMEOUT_SEC, default: MAX_MCP_TIMEOUT_SEC });
 const prompt = field('string', 'Instructions to send to Codex.');
-const common = { cwd, sandbox, model, reasoning_effort: effort, timeout_sec: timeoutSec, origin_conversation_id: originParameter };
+const backend = field('string','执行后端，默认 exec；不在运行中切换。',{enum:['exec','app-server']});
+const common = { cwd, sandbox, model, backend, reasoning_effort: effort, timeout_sec: timeoutSec, origin_conversation_id: originParameter };
 const acceptanceList = {
   maxItems: MAX_ACCEPTANCE_ITEMS, items: { type: 'string', minLength: 1, maxLength: MAX_ACCEPTANCE_ITEM_LENGTH },
 };
@@ -51,6 +55,26 @@ function defineTool(name, description, properties, required = []) {
 
 const workerMode = process.argv[2] === '--task-worker';
 const TOOLS = workerMode ? workerTools : [
+  defineTool('codex_model_catalog','读取 CLI 模型目录缓存。仅明确请求 refresh 时调用 model/list，不启动模型轮次。',{refresh:field('boolean','刷新本机 CLI 模型目录') }),
+  defineTool('codex_dispatch','为单个新任务选择并实际启动一个通道。传入稳定 request_id 保证重试不重复派发；需要持久协作时另需私有 request_key。',{
+    request_id:field('string','本次派单稳定的 UUID v4，传输重试不得更换'), request_key:field('string','仅供持久任务的私有协调者密钥，须区别于 request_id'),
+    cwd, prompt, sandbox, model, backend, reasoning_effort:effort, origin_conversation_id:originParameter, acceptance,
+    acceptance_v2:field('object','需要冻结的独立验收计划，仅持久任务可使用'), channel:field('string','选定通道或自动',{enum:['auto','mcp','runner','task']}),
+    timeout_sec:field('integer','执行时限，受真实通道上限约束',{minimum:10,maximum:86400}),
+    needs_gates:field('boolean','需要决策'), multi_stage:field('boolean','多阶段'), independent_review:field('boolean','需要独立验收'),
+    long_running:field('boolean','长时间运行'), needs_recovery:field('boolean','需要恢复'), bidirectional:field('boolean','持续双向通信'),
+    persistent:field('boolean','持久任务'), estimated_seconds:field('integer','估计时长',{minimum:0,maximum:86400}),
+    complexity:field('string','任务复杂度',{enum:['low','medium','high','unknown']}),
+  },['request_id','cwd','prompt']),
+  defineTool('codex_resolve_execution', '查询配置来源及建议执行通道，不启动模型、执行任务或修改配置。', {
+    cwd, channel:field('string','用户指定的通道',{enum:['auto','mcp','runner','task']}),
+    entry:field('string','需要检查的实际入口',{enum:['mcp','runner','task']}),
+    needs_gates:field('boolean','需要审批'), multi_stage:field('boolean','多阶段任务'),
+    independent_review:field('boolean','需要独立验收'), long_running:field('boolean','预计长时间运行'),
+    needs_recovery:field('boolean','中断恢复'),bidirectional:field('boolean','持续双向通信'),persistent:field('boolean','保留任务状态'),
+    estimated_seconds:field('integer','预计时长',{minimum:0,maximum:86400}), complexity:field('string','任务复杂度',{enum:['low','medium','high','unknown']}),
+    sandbox, model, backend, reasoning_effort:effort,
+  }),
   defineTool('codex_status', 'Check the local Codex CLI path, version, authentication and last manual quota result.', {}),
   defineTool('codex_run', 'Run a short Codex task. Returns its reply, thread_id, Git changes and results for a supplied acceptance plan. Use the runner for long tasks.',
     {
@@ -136,11 +160,29 @@ async function performTool(name, args, context) {
   let threadId = '';
   let reserved = false;
   let acceptancePlan;
-  const seconds = args.timeout_sec ?? MAX_MCP_TIMEOUT_SEC;
+  let seconds = Math.min(args.timeout_sec ?? MAX_MCP_TIMEOUT_SEC, MAX_MCP_TIMEOUT_SEC);
   const signal = context.controller.signal;
-  const timer = setTimeout(() => context.controller.abort(new Error('Codex timed out after ' + seconds + 's.')),
+  let timer = setTimeout(() => context.controller.abort(new Error('Codex timed out after ' + seconds + 's.')),
     Math.max(0, context.receivedAt + seconds * 1000 - Date.now()));
   try {
+    if(name==='codex_dispatch'){
+      try {
+        const {dispatchNewCodexTask}=await import('./routed-task-launchers.mjs');
+        const routed=await dispatchNewCodexTask(args,{signal,invokeMcpRun:forwarded=>performTool('codex_run',forwarded,context)});
+        const failed=['unknown','not_started','conflict'].includes(routed?.state) || ['admission_failed','not_started','mcp_reported_error'].includes(routed?.value?.status) || routed?.value?.isError===true;
+        return textResult(JSON.stringify(routed,null,2),failed);
+      } catch(error){return textResult(error.message,true);}
+    }
+    if (name === 'codex_model_catalog') {
+      const catalog = args.refresh ? await refreshModels((await resolveCodexBinary()).selected) : await cachedModels();
+      return textResult(JSON.stringify({catalog,modelTurnStarted:false},null,2));
+    }
+    if (name === 'codex_resolve_execution') {
+      const policy = await effectivePolicy(args.entry || 'mcp', validateCwd(args.cwd), {
+        channel:args.channel, sandbox:args.sandbox, model:args.model, backend:args.backend, effort:args.reasoning_effort,
+      }, {}, {gates:args.needs_gates, multiStage:args.multi_stage, independentReview:args.independent_review, longRunning:args.long_running,recovery:args.needs_recovery,bidirectional:args.bidirectional,persistent:args.persistent,estimatedSeconds:args.estimated_seconds,complexity:args.complexity});
+      return textResult(JSON.stringify(policy, null, 2));
+    }
     if (name === 'codex_status') {
       const discovery = await resolveCodexBinary(true);
       signal.throwIfAborted();
@@ -169,6 +211,12 @@ async function performTool(name, args, context) {
     }
 
     const workingDir = validateCwd(args.cwd);
+    let policy = await effectivePolicy('mcp', workingDir, {model:args.model, effort:args.reasoning_effort, sandbox:args.sandbox, timeoutSec:args.timeout_sec, backend:args.backend});
+    if (threadId) policy = await resumePolicy(threadId, workingDir, policy, {model:args.model,effort:args.reasoning_effort,sandbox:args.sandbox,backend:args.backend});
+    if (policy.values.independentReview) throw new ArgumentError('本任务要求独立验收，请使用持久任务通道。');
+    seconds = policy.values.timeoutSec;
+    clearTimeout(timer);
+    timer = setTimeout(() => context.controller.abort(new Error('Codex timed out after ' + seconds + 's.')), Math.max(0, context.receivedAt + seconds * 1000 - Date.now()));
     ({ selected } = await resolveCodexBinary());
     signal.throwIfAborted();
 
@@ -179,13 +227,14 @@ async function performTool(name, args, context) {
 
     const auth = await readQuotaAuth();
     let result = await executeCodex(selected, {
-      ...prepared, mode, cwd: workingDir, threadId, model: args.model,
-      sandbox: args.sandbox, effort: args.reasoning_effort, all: args.all,
+      ...prepared, mode, cwd: workingDir, threadId, model: policy.values.model,
+      sandbox: policy.values.sandbox, effort: policy.values.effort, executionPolicy:policy, all: args.all,
       ephemeral: args.ephemeral, images: args.images?.map((image) => image.trim()).filter(Boolean),
       uncommitted: args.uncommitted, base: args.base, commit: args.commit, title: args.title,
       signal, onDiagnostic: logErr,
       originConversationId, source: 'mcp',
     });
+    if (result.threadId && !args.ephemeral && mode !== 'review') await rememberThreadPolicy(result.threadId,workingDir,policy);
     if (result.failed && !signal.aborted) {
       const quotaCheck = await confirmQuotaExhausted(result, { signal, auth });
       if (quotaCheck.exhausted) {
