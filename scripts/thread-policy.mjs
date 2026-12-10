@@ -42,6 +42,9 @@ export async function rememberThreadPolicy(id,cwd,policy) {
 export async function resumePolicy(id,cwd,policy,explicit={}) {
   const old=await snapshot(id), values={...policy.values}, sources={...policy.sources};
   if(old && path.relative(old.cwd,await fs.realpath(cwd))!=='') throw new Error('会话绑定的工作目录不匹配。');
+  if(old && explicit.sandbox!==undefined && sandboxes.indexOf(explicit.sandbox)>sandboxes.indexOf(old.sandbox)) {
+    throw new Error('请求的沙箱 ' + explicit.sandbox + ' 超过原会话已冻结的权限 ' + old.sandbox + '；缺少可验证的重新授权，未继续运行。');
+  }
   // 未留下权限回执的旧会话不自动提升权限。可传入明确的权限；不从配置文件推断重新授权。
   const cap=old?.sandbox??explicit.sandbox??'read-only';
   if(sandboxes.indexOf(cap)<sandboxes.indexOf(values.sandbox)){values.sandbox=cap;sources.sandbox=old?'frozen-thread':'legacy-unverified';}

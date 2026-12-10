@@ -776,3 +776,24 @@ test('旧 MCP 工具与 Runner 来路仍可用，旧会话记录可读', async (
   assert(modes.some((entry) => entry.review && entry.sandbox === 'read-only'));
   console.log(JSON.stringify({ test: '旧工具与会话兼容', thread_id: thread, turns: modes.length }));
 });
+
+test('续跑显式超出已冻结沙箱必须拒绝，不派发任何新模型轮次',async t=>{
+  const c=await makeCase(t);
+  const run=await c.client.raw('codex_run',{cwd:c.cwd,prompt:'为续跑冻结只读权限',sandbox:'read-only'});
+  assert.equal(run.isError,undefined,run.content[0].text);
+  const thread=/thread_id: ([a-f0-9-]+)/.exec(run.content[0].text)[1];
+  const before=await traces(c,'turn');
+  assert.equal(before.length,1);
+  assert.equal(before[0].sandbox,'read-only');
+  const elevate=await c.client.raw('codex_reply',{cwd:c.cwd,prompt:'尝试提升权限',thread_id:thread,sandbox:'workspace-write'});
+  assert.equal(elevate.isError,true,elevate.content[0].text);
+  assert.match(elevate.content[0].text,/workspace-write.*read-only.*未继续运行/);
+  assert.deepEqual(await traces(c,'turn'),before);
+  for(const sandbox of ['read-only', undefined]){
+    const resume=await c.client.raw('codex_reply',{cwd:c.cwd,prompt:'在原授权内续跑',thread_id:thread,...(sandbox&&{sandbox})});
+    assert.equal(resume.isError,undefined,resume.content[0].text);
+  }
+  const after=await traces(c,'turn');
+  assert.equal(after.length,3);
+  assert.ok(after.slice(1).every(e=>e.resuming&&e.sandbox==='read-only'));
+});
