@@ -6,7 +6,7 @@ import { EFFORTS } from '../../scripts/codex-exec.mjs';
 import { conversationId } from '../../scripts/conversation-origin.mjs';
 import { readSessionActivity } from '../../scripts/session-activity.mjs';
 import { executionTitle } from '../../scripts/execution-title.mjs';
-import { readInitialSessionPrompt } from './session-parser.mjs';
+import { readExecutionTelemetry, readInitialSessionPrompt } from './session-parser.mjs';
 
 const LOG_NAME = /^task-\d{1,12}\.log$/;
 const START = /^\[(?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d\] 🚀 启动 Codex \(codex-cli [^()\r\n]{1,60}\) \| 模式=(run|reply|review) \| 模型=(.*?)(?: \| 档位=([a-z]+))? \| 沙箱=(?:read-only|workspace-write|danger-full-access)(?: \| thread_id=[\da-f-]{36})?$/i;
@@ -162,7 +162,8 @@ async function forDisplay(record, activity, includePrompt = false) {
   const promptPreview = title || executionTitle(initialPrompt) || executionTitle(progress) || 'AGY 后台任务 ' + record.taskNumber;
   const promptFull = includePrompt ? initialPrompt : '';
   const promptRevision = promptFull ? createHash('sha256').update(promptFull).digest('hex') : '';
-  return { ...visible, promptPreview, promptFull, revision: [record.revision, promptPreview, promptRevision].join(':') };
+  return { ...visible, initialRun: mode === 'run', promptPreview, promptFull,
+    revision: [record.revision, promptPreview, promptRevision].join(':') };
 }
 
 export async function agyRunnerLogs(origin, id, { includePrompt = false } = {}) {
@@ -191,15 +192,19 @@ export async function agyRunnerLogs(origin, id, { includePrompt = false } = {}) 
   return records;
 }
 
-export function agyRunnerDetail(record) {
-  const { steps, revision, ...meta } = record;
+export async function agyRunnerDetail(record) {
+  const { steps, revision, initialRun, ...meta } = record;
   const counts = {};
   for (const step of steps) counts[step.kind] = (counts[step.kind] || 0) + 1;
   const end = meta.status === 'running' ? Date.now() : meta.updatedAt;
-  return { meta: { ...meta, scoped: true, startedAt: new Date(meta.startedAt).toISOString(),
+  const telemetry = initialRun ? await readExecutionTelemetry(meta.thread_id, {
+    startedAt: meta.startedAt, end, initialOnly: true,
+  }).catch(() => null) : null;
+  const metricsRevision = telemetry ? createHash('sha256').update(JSON.stringify(telemetry)).digest('hex') : '';
+  return { meta: { ...meta, telemetry, scoped: true, startedAt: new Date(meta.startedAt).toISOString(),
     updatedAt: new Date(meta.updatedAt).toISOString(), turnStartedAt: new Date(meta.startedAt).toISOString(),
     durationSec: Math.max(0, Math.round((end - meta.startedAt) / 1000)), counts },
-  steps: steps.slice(-200), totalSteps: steps.length, revision: revision + ':' + meta.status };
+  steps: steps.slice(-200), totalSteps: steps.length, revision: [revision, meta.status, metricsRevision].join(':') };
 }
 
 export function agyRunnerHistory(record, { before, kind, q, step }) {

@@ -508,7 +508,7 @@ function renderRuntime(meta) {
   const data = meta.telemetry || {};
   const usage = data.usage;
   const context = data.context;
-  const compactions = !meta.scoped && (data.turns > 0 || data.compactions > 0) ? data.compactions : null;
+  const compactions = Number.isInteger(data.compactions) && (data.turns > 0 || data.compactions > 0) ? data.compactions : null;
   const tokenLabel = meta.scoped ? '本次执行 Token' : data.status === 'partial' ? '会话部分 Token' : '会话 Token';
   const haveTokens = renderRuntimeSection('runtimeToken', Number.isFinite(usage?.total_tokens)
     ? tokenLabel + ' ' + formatTokenTotal.format(usage.total_tokens) : tokenLabel,

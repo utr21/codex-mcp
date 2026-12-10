@@ -246,7 +246,7 @@ async function start() {
       const fallback = !execution && scope.origin && THREAD_ID.test(id || '')
         ? await agyRunnerLogs(scope.origin, id, { includePrompt: true }) : null;
       const data = scope.value === 'all' ? await findSessionById(id)
-        : execution ? await parseSessionFile(execution.file, { execution }) : fallback ? agyRunnerDetail(fallback) : null;
+        : execution ? await parseSessionFile(execution.file, { execution }) : fallback ? await agyRunnerDetail(fallback) : null;
       if (!data) return json(res, 404, { error: 'session not found' });
       const { meta } = data;
       return conditioned(req, res, { ...data, meta: { ...meta, cwd: screenText(meta.cwd), model: screenText(meta.model),

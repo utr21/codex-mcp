@@ -59,7 +59,7 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   const firstId = current.steps[0].idx;
   assert.equal(current.steps[0].stepNumber, 1);
   assert.notEqual(firstId, current.steps[0].stepNumber);
-  assert.deepEqual(agyRunnerDetail(current).steps.map(({ command }) => command), ['MARK-A']);
+  assert.deepEqual((await agyRunnerDetail(current)).steps.map(({ command }) => command), ['MARK-A']);
   const { receipt } = (await agyRunnerLogs(originB, b[0].id));
   assert.equal(receipt, '本次执行已完成');
   await fs.appendFile(logA, command('MARK-A-NEW'));
@@ -88,10 +88,10 @@ test('按 AGY 后台日志恢复正在运行和已结束的 Runner，复用会�
   }
   const titledB = await agyRunnerLogs(originB, b[0].id);
   assert.equal(titledA.promptPreview, '核对原始报表');
-  assert.equal(agyRunnerDetail(titledA).meta.effort, 'max');
+  assert.equal((await agyRunnerDetail(titledA)).meta.effort, 'max');
   assert.equal(titledA.promptFull, '');
   const withPrompt = await agyRunnerLogs(originA, a[0].id, { includePrompt: true });
-  assert.equal(agyRunnerDetail(withPrompt).meta.promptFull, fullPrompt);
+  assert.equal((await agyRunnerDetail(withPrompt)).meta.promptFull, fullPrompt);
   assert.equal(titledB.promptPreview, '我会验证新的导出格式。');
   assert.equal((await agyRunnerLogs(originB, b[0].id, { includePrompt: true })).promptFull, '');
   assert.equal(titledA.taskNumber, '701');

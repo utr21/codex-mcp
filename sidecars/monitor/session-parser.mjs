@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { codexHome, readSessionActivity, THREAD_ID } from '../../scripts/session-activity.mjs';
 import { clipText, EFFORTS } from '../../scripts/codex-exec.mjs';
-import { newTelemetry, observeTelemetry, telemetryView } from './model-telemetry.mjs';
+import { redact } from '../../scripts/task-store.mjs';
+import { describeUsage, newTelemetry, observeTelemetry, telemetryView } from './model-telemetry.mjs';
 
 const INDEX_TTL_MS = 8_000;
 const EXTERNAL_ACTIVITY_MS = 30_000;
@@ -210,6 +212,13 @@ function textContent(content, limit = 8192) {
 function short(text, max = 150) {
   const value = typeof text === 'string' ? text.slice(0, 4096).replace(/\s+/g, ' ').trim() : '';
   return value.length > max ? value.slice(0, max - 1) + '…' : value;
+}
+
+function promptKey(text) {
+  const normalized = redact(text).trim().replaceAll('\r\n', '\n');
+  // Match complete task text. Older execution records cap it at 16 KiB.
+  return normalized && Buffer.byteLength(normalized) < 16380
+    ? createHash('sha256').update(normalized).digest('hex') : null;
 }
 
 function beginMetadata(entry) {
@@ -462,10 +471,19 @@ function addCompleted(state, ts, item) {
 
 function parseEvent(state, event) {
   updateMetadata(state.meta, event);
+  const p = event.payload || {};
   if (state.telemetry && (!event.payload?.thread_id || event.payload.thread_id === state.meta.id)) {
     observeTelemetry(state.telemetry, event);
+    const turn = state.telemetry.current;
+    if (turn && !turn.end && turn.promptKey === undefined && event.type === 'event_msg' &&
+        (p.type === 'user_message' || p.type === 'item_completed' && p.item?.type === 'UserMessage')) {
+      const at = Date.parse(event.timestamp);
+      if (at >= turn.start && turn.start !== null) {
+        const text = textContent(p.type === 'user_message' ? p.message : p.item.content, 16384);
+        if (text) turn.promptKey = promptKey(text);
+      }
+    }
   }
-  const p = event.payload || {};
   const ts = typeof event.timestamp === 'string' ? event.timestamp : null;
   if (event.type === 'event_msg') {
     if (['task_started', 'turn_started', 'task_complete', 'turn_complete', 'turn_aborted'].includes(p.type)) {
@@ -536,7 +554,7 @@ function consume(state, chunk) {
 function parseCost(state) {
   const runtime = state.telemetry;
   return 4096 + state.stepBytes + state.spanBytes + state.inflight.size * 2048 +
-    (runtime ? runtime.turns.length * 1024 + runtime.items.size * 192 : 0);
+    (runtime ? runtime.turns.length * 1536 + runtime.items.size * 192 : 0);
 }
 
 function cacheParse(entry, state) {
@@ -651,7 +669,21 @@ export async function parseSessionFile(filePath, { maxSteps = MAX_STEPS, executi
         promptPreview: execution.promptPreview || detail.meta.promptPreview,
         durationSec: Math.max(0, Math.round(((finishedAt || Date.now()) - startedAt) / 1000)) });
       detail.revision += ':' + execution.updatedAt + ':' + status;
-      if (execution.partial && detail.meta.telemetry) detail.meta.telemetry.status = 'partial';
+      const captured = detail.meta.telemetry;
+      captured.compactions = null;
+      const native = state.telemetry.turnCount === 1 ? await readExecutionTelemetry(thread_id, {
+        startedAt, turnStartedAt: state.meta.turnStartedAt,
+        end: finishedAt || (status === 'running' ? Date.now() : state.meta.lastEventAt),
+        prompt: detail.meta.promptFull,
+      }).catch(() => null) : null;
+      if (native) {
+        // CLI completion can report the session's cumulative counters after a resume.
+        const usage = native.usage ?? captured.usage;
+        const status = native.status === 'missing' && usage ? captured.status : native.status;
+        detail.meta.telemetry = { ...native, usage, status };
+        detail.revision += ':' + createHash('sha256').update(JSON.stringify(detail.meta.telemetry)).digest('hex');
+      }
+      if (execution.partial) detail.meta.telemetry.status = 'partial';
     }
     return detail;
   } catch {
@@ -675,6 +707,30 @@ async function sessionEntry(sessionId) {
 export async function findSessionById(sessionId) {
   const entry = await sessionEntry(sessionId);
   return entry ? parseSessionFile(entry.file) : null;
+}
+
+// Match a native turn to a scoped execution without exposing other turns from the same thread.
+export async function readExecutionTelemetry(sessionId, { startedAt, turnStartedAt, end, prompt, initialOnly = false }) {
+  if (!THREAD_ID.test(sessionId || '') || !Number.isFinite(startedAt) || !Number.isFinite(end) || end < startedAt) return null;
+  const key = initialOnly ? null : promptKey(prompt);
+  if (!initialOnly && (!key || !Number.isFinite(turnStartedAt) || turnStartedAt < startedAt || turnStartedAt > end)) return null;
+  const indexed = await sessionEntry(sessionId);
+  const entry = indexed && await inspectFile(indexed.file, indexed);
+  if (!entry) return null;
+  const { meta, telemetry } = withFinalLine(await readDetail(entry));
+  if (meta.id !== sessionId.toLowerCase() || !telemetry.seenHeader) return null;
+  const turns = telemetry.turns.filter((turn) => turn.start !== null && turn.start >= startedAt && turn.start <= end);
+  if (turns.length !== 1) return null;
+  const [turn] = turns;
+  if (turn.end > end || turn.metricsAt > end || turn.usageAt > end) return null;
+  if (initialOnly ? turn.number !== 1 : turn.promptKey !== key || Math.abs(turn.start - turnStartedAt) > 2000) return null;
+  const usage = describeUsage(turn.usage);
+  const tools = Object.values(turn.tools);
+  return { usage, turnUsage: usage, lastUsage: describeUsage(turn.last), turns: 1,
+    updatedAt: turn.context?.at ?? turn.usageAt, context: turn.context,
+    compactions: turn.compactions, lastCompactionAt: turn.lastCompactionAt, firstTokenMs: turn.firstTokenMs,
+    toolsMs: tools.length ? tools.reduce((sum, ms) => sum + ms, 0) : null, tools: turn.tools,
+    status: telemetry.partial || telemetry.corruptLines ? 'partial' : usage ? 'observed' : 'missing' };
 }
 
 export async function readInitialSessionPrompt(sessionId) {

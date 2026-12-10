@@ -57,8 +57,9 @@ function freshTurn(state, payload, at) {
   if (at !== null && state.current?.start != null && at < state.current.start) return;
   if (id && state.turns.some((turn) => turn.id === id)) return;
   if (!id && (!at || at <= (state.current?.start ?? 0))) return;
-  const turn = { id, start: at, end: null, durationMs: null, usage: null, usageAt: null,
-    base: state.total, invalidUsage: false, compactions: 0 };
+  const turn = { id, number: state.turnCount + 1, start: at, end: null, durationMs: null, usage: null, usageAt: null,
+    base: state.total, invalidUsage: false, compactions: 0, lastCompactionAt: null, context: null, last: null,
+    firstTokenMs: null, tools: {}, metricsAt: null };
   state.turnCount++;
   state.turns.push(turn);
   if (state.turns.length > MAX_TURNS) {
@@ -84,7 +85,7 @@ function observeUsage(state, info, at) {
     }
     const changed = !previous || FIELDS.some((key) => total[key] !== previous[key]);
     state.total = total;
-    if (changed && turn && !turn.end) {
+    if (changed && turn && !turn.end && at !== null && turn.start !== null && at >= turn.start) {
       if (!previous && state.turnCount === 1 && state.seenHeader && last && total.total_tokens !== null &&
           total.total_tokens === last.total_tokens) turn.base = ZERO;
       turn.usage = turn.invalidUsage ? null : usageDelta(total, turn.base);
@@ -93,13 +94,19 @@ function observeUsage(state, info, at) {
   }
   // A compaction can publish a context-only snapshot without a new billed
   // response. The unchanged cumulative counter identifies that case.
-  if (last && total && (!previous || total.total_tokens !== previous.total_tokens)) state.last = last;
+  const newRequest = last && total && (!previous || total.total_tokens !== previous.total_tokens);
+  if (newRequest) state.last = last;
   state.updatedAt = at ?? state.updatedAt;
   state.usageAt = at ?? state.usageAt;
   const window = count(info.model_context_window) ?? state.window;
   const used = last?.total_tokens;
   state.context = window > 0 && used != null ? { used, window, remaining: Math.max(0, window - used), at,
     percent: window <= BASELINE ? null : Math.min(100, Math.max(0, used - BASELINE) * 100 / (window - BASELINE)) } : null;
+  if (turn && !turn.end && at !== null && at >= turn.start) {
+    if (newRequest) turn.last = last;
+    turn.context = state.context;
+    turn.metricsAt = Math.max(at, turn.metricsAt);
+  }
 }
 
 function observeCompaction(state, kind, id, at) {
@@ -110,7 +117,13 @@ function observeCompaction(state, kind, id, at) {
   state.compactKinds[kind] = (state.compactKinds[kind] || 0) + 1;
   if (state.compactKinds[kind] > before) {
     state.compactions++;
-    if (state.current) state.current.compactions++;
+    if (state.current && !state.current.end && at !== null) {
+      const turn = state.current;
+      turn.compactions++;
+      turn.lastCompactionAt = Math.max(at, turn.lastCompactionAt);
+      turn.metricsAt = Math.max(at, turn.metricsAt);
+      if (turn.context && at >= turn.context.at) turn.context = null;
+    }
     if (at == null || state.usageAt == null || at >= state.usageAt) state.context = null;
   }
   if (at !== null && at >= (state.lastCompactionAt ?? 0)) state.lastCompactionAt = at;
@@ -125,6 +138,11 @@ function toolTime(state, payload, item, at) {
       !rememberId(state, 'tool:' + id)) return;
   state.toolAt = at ?? state.toolAt;
   state.tools[item.type] = (state.tools[item.type] || 0) + duration;
+  if (state.current && !state.current.end && at !== null && at >= state.current.start) {
+    const turn = state.current;
+    turn.tools[item.type] = (turn.tools[item.type] || 0) + duration;
+    turn.metricsAt = Math.max(at, turn.metricsAt);
+  }
 }
 
 export function observeTelemetry(state, { type, payload: data, timestamp }) {
@@ -145,7 +163,10 @@ export function observeTelemetry(state, { type, payload: data, timestamp }) {
     turn.end = at;
     turn.durationMs = count(p.duration_ms);
     const first = count(p.time_to_first_token_ms);
-    if (first !== null && (turn.durationMs === null || first <= turn.durationMs)) state.lastFirstTokenMs = first;
+    if (first !== null && (turn.durationMs === null || first <= turn.durationMs)) {
+      turn.firstTokenMs = first;
+      state.lastFirstTokenMs = first;
+    }
   } else if (p.type === 'context_compacted') {
     observeCompaction(state, 'event', null, timeAt(timestamp));
   } else if (p.type === 'item_completed') {

@@ -14,6 +14,10 @@ const iso = new Date(now - 12_000).toISOString();
 const thread = '01969d35-2a00-7123-abcd-000000000001';
 const cwd = path.join(home, '中文 测试项目');
 const conversationIds = ['aabbccdd-0000-4000-8000-000000000001', 'bbcceedd-0000-4000-8000-000000000002'];
+const total = { total_tokens: 24800, input_tokens: 22314, cached_input_tokens: 17910, output_tokens: 2486,
+  reasoning_output_tokens: 150, cache_write_input_tokens: 0 };
+const scopedMetrics = [];
+const line = (type, payload, timestamp = iso) => JSON.stringify({ timestamp, type, payload });
 const request = (number) => '9600d5e0-0123-4567-89ab-' + String(number).padStart(12, '0');
 const states = scenario === 'conversations' ? ['waiting_decision', 'waiting_decision', 'accepted'] :
   scenario === 'mixed' ? ['running', 'waiting_input', 'waiting_decision', 'quota_paused', 'awaiting_review',
@@ -76,12 +80,23 @@ if (scenario !== 'empty') {
         managedTaskId: id, dispatchId, runId: request(77), source: 'task', model: 'fixture' });
       capture.event({ type: 'thread.started', thread_id: thread });
       capture.event({ type: 'turn.started' });
+      const at = new Date().toISOString();
       capture.event({ type: 'item.completed', item: { type: 'agent_message', text: title + '专属执行输出' } });
-      capture.event({ type: 'turn.completed', usage: { input_tokens: 100 + index, output_tokens: 2 } });
-      await capture.finish('completed', title + '回执');
+      if (index === 0) {
+        const last = { input_tokens: 100, cached_input_tokens: 80, output_tokens: 2, total_tokens: 102,
+          reasoning_output_tokens: 0, cache_write_input_tokens: 0 };
+        const cumulative = Object.fromEntries(Object.keys(total).map((key) => [key, total[key] + last[key]]));
+        scopedMetrics.push(
+          line('event_msg', { type: 'turn_started', turn_id: 'native-a', model_context_window: 32000 }, at),
+          line('event_msg', { type: 'item_completed', item: { type: 'UserMessage', content: [title] } }, at),
+          line('event_msg', { type: 'token_count', info: { total_token_usage: cumulative, last_token_usage: last } }, at));
+        await capture.finish('aborted', title + '超时回执');
+      } else {
+        capture.event({ type: 'turn.completed', usage: { input_tokens: 100 + index, output_tokens: 2 } });
+        await capture.finish('completed', title + '回执');
+      }
     }
   }
-  const line = (type, payload, timestamp = iso) => JSON.stringify({ timestamp, type, payload });
   const lines = [
     line('session_meta', { id: thread, cwd, timestamp: iso }),
     line('turn_context', { model: 'gpt-6.2-sol', effort: 'max' }),
@@ -97,12 +112,11 @@ if (scenario !== 'empty') {
       { type: 'FileChange', changes: [{ path: 'src/export.mjs', kind: 'update', added: 8, removed: 2 }] };
     lines.push(line('event_msg', { type: 'item_completed', item }));
   }
-  const total = { total_tokens: 24800, input_tokens: 22314, cached_input_tokens: 17910, output_tokens: 2486,
-    reasoning_output_tokens: 150, cache_write_input_tokens: 0 };
   lines.push(line('event_msg', { type: 'token_count', info: { total_token_usage: total, last_token_usage: total,
     model_context_window: 32000 } }));
   if (scenario !== 'running' && scenario !== 'mixed') lines.push(line('event_msg', { type: 'turn_complete',
     turn_id: 'fixture-turn', time_to_first_token_ms: 750, duration_ms: 6600 }, new Date(now - 5400).toISOString()));
+  lines.push(...scopedMetrics);
   await fs.writeFile(path.join(home, 'sessions', 'rollout-' + thread + '.jsonl'), lines.join('\n') + '\n');
 }
 

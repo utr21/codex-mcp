@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { addUsage, describeUsage, newTelemetry, observeTelemetry, telemetryView } from '../sidecars/monitor/model-telemetry.mjs';
-import { parseSessionFile } from '../sidecars/monitor/session-parser.mjs';
+import { parseSessionFile, readExecutionTelemetry } from '../sidecars/monitor/session-parser.mjs';
 import { taskTelemetry } from '../sidecars/monitor/task-telemetry.mjs';
 import { bindThread } from '../scripts/task-store.mjs';
 
@@ -183,4 +183,63 @@ test('同一会话的任务统计只使用有归属的派发区间，重启后�
   assert.equal((await taskTelemetry({ ...task, id: 'b'.repeat(32) }, true)).model, null);
   assert.deepEqual(await taskTelemetry(task, true), data);
   assert.equal(JSON.stringify(task), before);
+});
+
+test('当前对话恢复超时轮次的原生指标，排除同一会话的其他执行', async (t) => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-execution-metrics-'));
+  const oldHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = base;
+  t.after(async () => {
+    if (oldHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = oldHome;
+    await fs.rm(base, { recursive: true, force: true });
+  });
+  const sessions = path.join(base, 'sessions');
+  await fs.mkdir(sessions);
+  const native = path.join(sessions, 'rollout-' + sid + '.jsonl');
+  const executionFile = path.join(base, 'execution.jsonl');
+  const first = tokens(20_000, 19_000, 1_000);
+  const current = tokens(30_000, 21_000, 2_000);
+  const cumulative = addUsage(first, current);
+  const later = tokens(50_000, 39_000, 3_000);
+  const prompt = (text, at) => msg('item_completed', { item: { type: 'UserMessage', content: [text] } }, at);
+  const tool = (id, duration, at) => msg('item_completed', {
+    item: { id, type: 'CommandExecution', duration_ms: duration },
+  }, at);
+  const write = (file, rows) => fs.writeFile(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+  const runId = '0'.repeat(32);
+  const scoped = [event('session_meta', { id: runId }, 200), prompt('当前任务原文\r\n第二行', 200),
+    start(runId, 204), tool('scoped-only', 20, 260)];
+  await write(native, [event('session_meta', { id: sid }), start('earlier', 10), prompt('前一轮任务', 11),
+    usage(first, first, 20), tool('earlier-tool', 90, 30),
+    msg('turn_complete', { turn_id: 'earlier', time_to_first_token_ms: 40 }, 90),
+    start('target', 203), prompt('当前任务原文\n第二行', 205),
+    event('compacted', { compaction_response_id: 'target-compaction' }, 230),
+    usage(cumulative, current, 240), tool('target-tool', 20, 250),
+    start('later', 500), prompt('另一对话的续跑', 510), usage(addUsage(cumulative, later), later, 520)]);
+  await write(executionFile, [...scoped, msg('turn_aborted', { turn_id: runId }, 300)]);
+  const execution = { id: runId, thread_id: sid, status: 'aborted',
+    startedAt: epoch + 200, finishedAt: epoch + 300, updatedAt: epoch + 300 };
+  const read = () => parseSessionFile(executionFile, { execution });
+  const detail = await read();
+  assert.equal(detail.totalSteps, 1);
+  assert.equal(detail.meta.telemetry.usage.total_tokens, 32_000);
+  assert.equal(detail.meta.telemetry.usage.cachePercent, 70);
+  assert.equal(detail.meta.telemetry.context.used, 32_000);
+  assert.equal(detail.meta.telemetry.compactions, 1);
+  assert.equal(detail.meta.telemetry.toolsMs, 20);
+  assert.equal(detail.meta.telemetry.firstTokenMs, null);
+  assert.notEqual((await parseSessionFile(native)).meta.telemetry.usage.cachePercent, 70);
+
+  await write(executionFile, [...scoped, usage(cumulative, null, 270), msg('turn_complete', { turn_id: runId }, 300)]);
+  assert.equal((await read()).meta.telemetry.usage.total_tokens, 32_000);
+  assert.equal(await readExecutionTelemetry(sid, {
+    startedAt: epoch + 200, turnStartedAt: epoch + 204, end: epoch + 300, prompt: '错误任务',
+  }), null);
+  assert.equal(await readExecutionTelemetry(sid, {
+    startedAt: epoch + 200, turnStartedAt: epoch + 204, end: epoch + 550, prompt: '当前任务原文\n第二行',
+  }), null);
+  assert.equal(await readExecutionTelemetry(sid, {
+    startedAt: epoch + 200, end: epoch + 300, initialOnly: true,
+  }), null);
 });
